@@ -19,7 +19,8 @@ import {
 } from './frames.ts'
 import { wrapUntrustedContent } from '../security/untrusted.ts'
 import { approvalPromptForCall, originFromUrl } from './authorization.ts'
-import { waitForNextDocumentReady } from './navigation.ts'
+import { consumeHostVisit } from './host-visit-quota.ts'
+import { waitForNextDocumentReady, waitForTabStatusComplete } from './navigation.ts'
 import type { ApprovalAuthorization, ApprovalPrompt } from '../security/approval.ts'
 import { getUiLocale } from '../i18n.ts'
 import { DevToolsError, type CdpClient } from './debugger-session.ts'
@@ -67,9 +68,12 @@ const CONTENT_SCRIPT_FILE = 'content.js'
 const ACTION_DELTA_TOOLS = new Set([
   'browser_click',
   'browser_type',
+  'browser_focus',
+  'browser_upload',
   'browser_press',
   'browser_scroll',
   'browser_clipboard',
+  'browser_feishu_markdown',
   'browser_wait',
 ])
 const ACTION_DELTA_GUIDANCE = 'The page settled and its current changes are included below. Continue from this state; take another snapshot only when broader page context is needed.'
@@ -80,9 +84,11 @@ const NAVIGATION_CANDIDATE_TOOLS = new Set([
   'browser_forward',
   'browser_reload',
   'browser_open_tab',
+  'browser_open_window',
 ])
 const TAB_NATIVE_TOOLS = new Set([
   'browser_snapshot',
+  'browser_screenshot',
   'browser_navigate',
   'browser_back',
   'browser_forward',
@@ -91,6 +97,8 @@ const TAB_NATIVE_TOOLS = new Set([
 const STATE_CHANGING_PAGE_TOOLS = new Set([
   'browser_click',
   'browser_type',
+  'browser_focus',
+  'browser_upload',
   'browser_press',
   'browser_scroll',
   'browser_clipboard',
@@ -100,6 +108,27 @@ const STATE_CHANGING_PAGE_TOOLS = new Set([
   'browser_forward',
   'browser_reload',
 ])
+
+/** Whether this call mutates the page document (Feishu write is state-changing; read is not). */
+function isStateChangingPageCall(call: ToolCall): boolean {
+  if (call.name === 'browser_feishu_markdown') return call.args.action === 'write'
+  return STATE_CHANGING_PAGE_TOOLS.has(call.name)
+}
+
+/** Whether this call returns page-authored content that must stay behind the privacy gate. */
+function isPageContentReadCall(call: ToolCall): boolean {
+  if (call.name === 'browser_feishu_markdown') return call.args.action !== 'write'
+  return call.name === 'browser_snapshot'
+    || call.name === 'browser_get_text'
+    || call.name === 'browser_screenshot'
+    || call.name === 'browser_automation_signals'
+}
+
+/** Whether action-delta snapshot should be requested after this call. */
+function wantsActionDelta(call: ToolCall): boolean {
+  if (call.name === 'browser_feishu_markdown') return call.args.action === 'write'
+  return ACTION_DELTA_TOOLS.has(call.name)
+}
 /** Tools that operate on the browser tab collection rather than one page document. */
 export const TAB_MANAGEMENT_TOOL_NAMES = new Set([
   'browser_list_tabs',
@@ -107,6 +136,8 @@ export const TAB_MANAGEMENT_TOOL_NAMES = new Set([
   'browser_close_tab',
 ])
 const NAVIGATION_SNAPSHOT_GUIDANCE = 'Navigation completed and the current page snapshot is included below. Use it directly instead of taking an immediate duplicate snapshot.'
+const CONTENT_SCRIPT_DISPATCH_ATTEMPTS = 3
+const CONTENT_SCRIPT_RETRY_BACKOFF_MS = [50, 150, 300] as const
 const pendingInjections = new Map<number, Promise<void>>()
 const snapshotDocumentsByTab = new Map<number, Map<number, string>>()
 
@@ -142,16 +173,35 @@ export interface InputRuntime {
 export interface TabManagementContext {
   /** Skip all browser approval prompts after the user enables unrestricted access. */
   unrestrictedAccess: boolean
+  /**
+   * Allow `browser_screenshot`. Defaults to false (fail closed) unless Settings
+   * → Screenshot enhancement is enabled.
+   */
+  screenshotEnhancement?: boolean
+  /**
+   * Allow `browser_automation_signals`. Defaults to false (fail closed) unless
+   * Settings → Automation signals probe is enabled.
+   */
+  automationSignalsProbe?: boolean
+  /** Content-script fingerprint / input policy pushed with each action. */
+  contentPolicy?: ContentPolicyWire
   /** Controlled tab for the calling session, when one still exists. */
   controlledTabId?: number
-  /** Rebind subsequent tools to one existing tab without activating it. */
-  followTab?: (tab: chrome.tabs.Tab) => void | Promise<void>
+  /** Rebind subsequent tools to one existing tab; optionally activate it. */
+  followTab?: (tab: chrome.tabs.Tab, options?: { activate: boolean }) => void | Promise<void>
   /** Trusted input, when the platform and the user's browser allow it. */
   input?: InputRuntime
   /** Mark the point after which a state-changing operation cannot be withdrawn. */
   commitAction?: () => void
   /** Restore withdrawability when a content-script action was not delivered. */
   rollbackActionCommit?: () => void
+}
+
+/** Wire shape for content-script observation / stealth flags. */
+export interface ContentPolicyWire {
+  writeObservationAttribute?: boolean
+  pointerTrail?: boolean
+  minimalScroll?: boolean
 }
 
 function isToolAnswer(value: unknown): value is ToolAnswer {
@@ -165,7 +215,7 @@ function isInjectablePage(url: string | undefined): boolean {
 }
 
 /** Inject the packaged content script once per tab, coalescing concurrent recovery attempts. */
-async function injectContentScript(tabId: number): Promise<void> {
+export async function injectContentScript(tabId: number): Promise<void> {
   let pending = pendingInjections.get(tabId)
   if (pending === undefined) {
     pending = chrome.scripting.executeScript({
@@ -187,6 +237,7 @@ async function sendAction(
   frame: TabFrame,
   budget?: ContentBudget,
   includePageDelta: boolean = false,
+  policy?: ContentPolicyWire,
 ): Promise<unknown> {
   return chrome.tabs.sendMessage(tabId, {
     type: 'DSH_ACTION',
@@ -194,11 +245,43 @@ async function sendAction(
     args: withoutFrame(call.args),
     ...budget === undefined ? {} : { budget },
     ...includePageDelta ? { includePageDelta: true } : {},
+    ...policy === undefined ? {} : { policy },
   }, frame.documentId === undefined ? { frameId: frame.frameId } : { documentId: frame.documentId })
 }
 
 function contentScriptReceiverMissing(error: unknown): boolean {
-  return error instanceof Error && error.message.includes('Receiving end does not exist')
+  if (!(error instanceof Error)) return false
+  const message = error.message
+  if (message.includes('message port closed')) return false
+  return message.includes('Receiving end does not exist')
+    || message.includes('Could not establish connection')
+    || message.includes('No receiving end')
+}
+
+async function pingContentScript(tabId: number): Promise<boolean> {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: 'DSH_BUDGET', budget: {} }, { frameId: 0 })
+    return true
+  } catch (error: unknown) {
+    return !contentScriptReceiverMissing(error)
+  }
+}
+
+/** Wait for tab load completion and inject the content script before page tools run. */
+export async function prepareTabForPageTools(
+  tabId: number,
+  url: string | undefined,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!isInjectablePage(url)) return true
+  if (!(await waitForTabStatusComplete(tabId, signal))) return false
+  if (await pingContentScript(tabId)) return true
+  try {
+    await injectContentScript(tabId)
+  } catch {
+    return false
+  }
+  return pingContentScript(tabId)
 }
 
 function unavailable(message: string): ToolAnswer {
@@ -224,7 +307,7 @@ function tabMetadataSnapshot(
   url: string | undefined,
   maxChars: number,
 ): ToolAnswer {
-  const status = 'The current tab is available only through browser-level controls because its page DOM is protected or inaccessible. DOM snapshot, click, type, press, scroll, wait, and text extraction are unavailable here. Navigate, back, forward, and reload remain available.'
+  const status = 'The current tab is available only through browser-level controls because its page DOM is protected or inaccessible. DOM snapshot, click, type, press, scroll, wait, and text extraction are unavailable here. Navigate, back, forward, reload, and screenshot remain available.'
   const separator = '\n\n'
   const remaining = maxChars - status.length - separator.length
   if (remaining <= 0) return { ok: true, result: { text: status.slice(0, maxChars) } }
@@ -240,6 +323,13 @@ function tabMetadataSnapshot(
     },
   }
 }
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms)
+  })
+}
+
 
 async function dispatchTabNativeTool(
   tabId: number,
@@ -265,6 +355,10 @@ async function dispatchTabNativeTool(
         const requested = parseHttpUrl(call.args.url)
         if (requested === undefined) {
           return { ok: false, error: { code: 'action-failed', message: 'url must be a complete http or https URL.' } }
+        }
+        const quota = await consumeHostVisit(requested)
+        if (!quota.ok) {
+          return { ok: false, error: { code: 'action-failed', message: quota.message ?? 'Host visit quota exceeded.' } }
         }
         commitAction?.()
         operation = chrome.tabs.update(tabId, { url: requested.href })
@@ -343,7 +437,7 @@ function isCancelled(call: ToolCall, signal: AbortSignal | undefined): boolean {
 }
 
 function withoutFrame(args: Record<string, unknown>): Record<string, unknown> {
-  const { frame: _frame, ...rest } = args
+  const { frame: _frame, tabId: _tabId, ...rest } = args
   return rest
 }
 
@@ -543,6 +637,7 @@ async function snapshotAllFrames(
   allFrames: TabFrame[],
   call: ToolCall,
   budget: ContentBudget,
+  policy?: ContentPolicyWire,
 ): Promise<ToolAnswer> {
   // `frame` narrows the snapshot to one iframe: a canvas or editor frame is
   // usually bigger than the share it gets from a whole-page budget.
@@ -572,7 +667,7 @@ async function snapshotAllFrames(
       ...call,
       args: deltaRequested && sameDocument ? call.args : { ...call.args, delta: false },
     }
-    const response = await sendAction(tabId, frameCall, frame, budgets.get(frame.frameId))
+    const response = await sendAction(tabId, frameCall, frame, budgets.get(frame.frameId), false, policy)
     return { frame, response }
   }))
 
@@ -871,11 +966,12 @@ async function dispatchOnce(
   includeActionDelta: boolean = false,
   commitAction?: () => void,
   rollbackActionCommit?: () => void,
+  policy?: ContentPolicyWire,
   inputRuntime?: InputRuntime,
 ): Promise<ToolAnswer> {
   if (isCancelled(call, signal)) return cancelled()
   if (targetStillAllowed?.() === false) return targetChanged()
-  if (call.name === 'browser_snapshot') return snapshotAllFrames(tabId, frames, call, budget)
+  if (call.name === 'browser_snapshot') return snapshotAllFrames(tabId, frames, call, budget, policy)
 
   const frameId = requestedFrame(call.args)
   if (frameId < 0) return { ok: false, error: { code: 'action-failed', message: 'frame must be a non-negative integer.' } }
@@ -889,7 +985,7 @@ async function dispatchOnce(
   if (route !== 'content') {
     // Commit before dispatching: a trusted gesture cannot be withdrawn once the
     // browser has delivered it, so the deadline must not abort it mid-flight.
-    if (STATE_CHANGING_PAGE_TOOLS.has(call.name)) commitAction?.()
+    if (isStateChangingPageCall(call)) commitAction?.()
     const trusted = await dispatchTrustedInput(tabId, frame, call, budget, inputRuntime, includeActionDelta && hasSnapshotBaseline)
     if (trusted !== undefined) return trusted
     if (!syntheticFallback) {
@@ -900,12 +996,12 @@ async function dispatchOnce(
   // approval cannot cross the final state-changing dispatch boundary.
   if (isCancelled(call, signal)) return cancelled()
   if (targetStillAllowed?.() === false) return targetChanged()
-  const requestPageDelta = includeActionDelta && hasSnapshotBaseline && ACTION_DELTA_TOOLS.has(call.name)
+  const requestPageDelta = includeActionDelta && hasSnapshotBaseline && wantsActionDelta(call)
   const navigationWait = includeActionDelta && isNavigationCandidateTool(call.name)
     ? waitForNextDocumentReady(tabId, frameId, frame.documentId, signal)
     : undefined
   let response: unknown
-  const stateChanging = STATE_CHANGING_PAGE_TOOLS.has(call.name)
+  const stateChanging = isStateChangingPageCall(call)
   try {
     if (stateChanging) commitAction?.()
     response = await sendAction(
@@ -914,6 +1010,7 @@ async function dispatchOnce(
       frame,
       requestPageDelta ? budget : undefined,
       requestPageDelta,
+      policy,
     )
   } catch (error: unknown) {
     if (stateChanging && contentScriptReceiverMissing(error)) rollbackActionCommit?.()
@@ -950,7 +1047,11 @@ async function dispatchOnce(
   } else {
     navigationWait?.cancel()
   }
-  if (call.name === 'browser_get_text') {
+  if (
+    call.name === 'browser_get_text'
+    || call.name === 'browser_automation_signals'
+    || (call.name === 'browser_feishu_markdown' && call.args.action !== 'write')
+  ) {
     return { ok: true, result: { text: wrapUntrustedContent(text, budget.maxChars) } }
   }
   const pageContent = requestPageDelta ? answerPageContent(response) : undefined
@@ -962,9 +1063,20 @@ async function dispatchOnce(
   }
 }
 
-function requestedTabId(args: Record<string, unknown>): number | undefined {
+/** Optional page-tool target from `browser_list_tabs`; omitted means session controlled tab. */
+export function requestedTabId(args: Record<string, unknown>): number | undefined {
   const value = args.tabId
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    const parsed = Number(value)
+    if (Number.isSafeInteger(parsed) && parsed >= 0) return parsed
+  }
+  return undefined
+}
+
+/** Whether follow should also bring the tab to the front. Off unless explicitly asked. */
+function requestedActivate(args: Record<string, unknown>): boolean {
+  return args.activate === true
 }
 
 function tabUrl(tab: chrome.tabs.Tab): string {
@@ -997,13 +1109,14 @@ function tabManagementApproval(call: ToolCall, tab?: chrome.tabs.Tab): ApprovalP
   const url = tab === undefined ? '' : tabUrl(tab)
   const origin = originFromUrl(url)
   const display = approvalDisplayUrl(url)
+  const activate = call.name === 'browser_follow_tab' && requestedActivate(call.args)
   return {
     kind: 'action',
     action: call.name,
     summary: call.name === 'browser_follow_tab'
-      ? (call.args.activate === true
-        ? (locale === 'zh' ? `跟随并切换到标签页 ${tab?.id ?? '?'}：${display}` : `Follow and activate tab ${tab?.id ?? '?'}: ${display}`)
-        : (locale === 'zh' ? `跟随标签页 ${tab?.id ?? '?'}：${display}` : `Follow tab ${tab?.id ?? '?'}: ${display}`))
+      ? (activate
+        ? (locale === 'zh' ? `切换到标签页 ${tab?.id ?? '?'}：${display}` : `Switch to tab ${tab?.id ?? '?'}: ${display}`)
+        : (locale === 'zh' ? `后台跟随标签页 ${tab?.id ?? '?'}：${display}` : `Follow tab ${tab?.id ?? '?'} in the background: ${display}`))
       : (locale === 'zh' ? `关闭标签页 ${tab?.id ?? '?'}：${display}` : `Close tab ${tab?.id ?? '?'}: ${display}`),
     origins: origin === undefined ? [] : [origin],
     canTrust: false,
@@ -1080,29 +1193,27 @@ async function dispatchTabManagementTool(
 
   if (call.name === 'browser_follow_tab') {
     if (context.followTab === undefined) return unavailable('The browser could not bind the selected tab in this session.')
-    const activate = call.args.activate === true
+    const activate = requestedActivate(call.args)
     context.commitAction?.()
-    await context.followTab(current)
     if (activate) {
-      if (current.windowId !== undefined) {
-        try {
-          await chrome.windows.update(current.windowId, { focused: true })
-        } catch {
-          return unavailable(`Tab ${tabId} was followed but its window could not be focused.`)
-        }
-      }
       try {
         await chrome.tabs.update(tabId, { active: true })
-      } catch {
-        return unavailable(`Tab ${tabId} was followed but could not be activated.`)
+        if (typeof current.windowId === 'number') {
+          await chrome.windows.update(current.windowId, { focused: true })
+        }
+      } catch (error: unknown) {
+        const detail = error instanceof Error ? error.message : String(error)
+        return unavailable(`Tab ${tabId} could not be activated: ${detail}`)
       }
+      if (isCancelled(call, signal)) return cancelled()
     }
+    await context.followTab(current, { activate })
     return {
       ok: true,
       result: {
         text: activate
-          ? `Tab ${tabId} is now the controlled and active tab. Call browser_snapshot before operating its page.`
-          : `Tab ${tabId} is now the controlled tab. Call browser_snapshot before operating its page.`,
+          ? `Switched to tab ${tabId} and made it the active controlled tab. Call browser_snapshot before operating its page.`
+          : `Tab ${tabId} is now the controlled tab without changing the visible tab. Call browser_snapshot before operating its page.`,
       },
     }
   }
@@ -1266,15 +1377,36 @@ export async function dispatchToolCall(
   if (call.name === 'browser_open_tab') {
     return unavailable('browser_open_tab must be dispatched through the background open-tab path.')
   }
+  if (call.name === 'browser_open_window') {
+    return unavailable('browser_open_window must be dispatched through the background open-window path.')
+  }
   if (isCancelled(call, signal)) return cancelled()
   const effectiveBudget = budget ?? { maxItems: 60, maxChars: DEFAULT_SNAPSHOT_MAX_CHARS }
   if (isTabManagementTool(call.name)) {
     return dispatchTabManagementTool(call, effectiveBudget, authorize, signal, tabManagement)
   }
+  // Screenshot enhancement is opt-in; keep the tool registered but fail closed.
+  if (call.name === 'browser_screenshot' && tabManagement.screenshotEnhancement !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'action-failed',
+        message: 'Screenshot enhancement is disabled in Settings. Enable Screenshot enhancement to allow visual captures.',
+      },
+    }
+  }
+  // Automation signals probe is opt-in; keep the tool registered but fail closed.
+  if (call.name === 'browser_automation_signals' && tabManagement.automationSignalsProbe !== true) {
+    return {
+      ok: false,
+      error: {
+        code: 'action-failed',
+        message: 'Automation signals probe is disabled in Settings. Enable Automation signals probe to allow this scan.',
+      },
+    }
+  }
   // Privacy boundary: with sharing off, no page content may leave the page.
-  if (!tabManagement.unrestrictedAccess
-    && sharePageContent === 'off'
-    && (call.name === 'browser_snapshot' || call.name === 'browser_get_text' || call.name === 'browser_screenshot')) {
+  if (!tabManagement.unrestrictedAccess && sharePageContent === 'off' && isPageContentReadCall(call)) {
     return { ok: false, error: { code: 'action-failed', message: 'Page content sharing is disabled in Settings > Page content sharing.' } }
   }
   const tab = targetTab ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]
@@ -1326,77 +1458,23 @@ export async function dispatchToolCall(
       ?? unavailable('The current page DOM is protected by the browser.')
   }
   if (call.name === 'browser_screenshot') {
-    return await dispatchScreenshot(tab, call, signal, targetStillAllowed)
+    return dispatchScreenshot(tab, call, signal, targetStillAllowed)
   }
-  try {
-    return await dispatchOnce(
-      tab.id,
-      executionFrames,
-      call,
-      effectiveBudget,
-      signal,
-      targetStillAllowed,
-      tabManagement.unrestrictedAccess || sharePageContent === 'auto',
-      tabManagement.commitAction,
-      tabManagement.rollbackActionCommit,
-      tabManagement.input,
-    )
-  } catch (error: unknown) {
-    if (isCancelled(call, signal)) return cancelled()
-    const trustedFailureAnswer = devToolsFailure(error)
-    if (trustedFailureAnswer !== undefined) return trustedFailureAnswer
-    if (!contentScriptReceiverMissing(error)) {
-      const detail = error instanceof Error ? error.message : String(error)
-      return unavailable(`The browser operation failed after it was dispatched: ${detail}`)
-    }
-    // Manifest content scripts do not run retroactively in tabs that were
-    // already open when an unpacked extension was installed or reloaded.
-    // Recover in place so the user never has to refresh and lose page state.
-    try {
-      await injectContentScript(tab.id)
-    } catch {
-      return await dispatchTabNativeTool(tab.id, tab.url, tab.title, tab.windowId, call, effectiveBudget, signal, targetStillAllowed, tabManagement.commitAction)
-        ?? unavailable('The content script could not be loaded on this page. Its DOM does not support browser operations.')
-    }
-    try {
-      if (isCancelled(call, signal)) return cancelled()
-      if (targetStillAllowed?.() === false) return targetChanged()
-      const refreshedFrames = await listTabFrames(tab.id, tab.url)
-      if (isCancelled(call, signal)) return cancelled()
-      if (targetStillAllowed?.() === false) return targetChanged()
-      const refreshedTargetError = validateElementTarget(call, tab.id, refreshedFrames)
-      if (refreshedTargetError !== undefined) return refreshedTargetError
-      if (approval !== undefined) {
-        const refreshedApproval = approvalPromptForCall(call, sharePageContent, refreshedFrames)
-        if (refreshedApproval === undefined
-          || !sameApprovalBoundary(approval, refreshedApproval)
-          || (approval.kind === 'action' && !sameTargetDocument(call, executionFrames, refreshedFrames))) {
-          return unavailable('The page changed while the content script was loading. Call browser_snapshot again before retrying.')
-        }
-      }
-      return await dispatchOnce(
-        tab.id,
-        refreshedFrames,
-        call,
-        effectiveBudget,
-        signal,
-        targetStillAllowed,
-        tabManagement.unrestrictedAccess || sharePageContent === 'auto',
-        tabManagement.commitAction,
-        tabManagement.rollbackActionCommit,
-        tabManagement.input,
-      )
-    } catch (error: unknown) {
-      const trustedFailureAnswer = devToolsFailure(error)
-      if (trustedFailureAnswer !== undefined) return trustedFailureAnswer
-      const detail = error instanceof Error ? error.message : String(error)
-      return unavailable(`The content script did not answer after it was loaded (${detail}). Call browser_snapshot again before retrying.`)
-    }
-  }
+  return dispatchInjectableToolCall(
+    tab,
+    executionFrames,
+    call,
+    effectiveBudget,
+    sharePageContent,
+    approval,
+    signal,
+    targetStillAllowed,
+    tabManagement,
+  )
 }
 
 function validateFrameTarget(call: ToolCall, frames: TabFrame[]): ToolAnswer | undefined {
-  if (call.name === 'browser_snapshot') return undefined
+  if (call.name === 'browser_snapshot' || call.name === 'browser_screenshot') return undefined
   const frameId = requestedFrame(call.args)
   if (frameId < 0) return { ok: false, error: { code: 'action-failed', message: 'frame must be a non-negative integer.' } }
   if (!frames.some((frame) => frame.frameId === frameId)) {
@@ -1415,8 +1493,8 @@ const INDEX_TARGETED_TOOLS = new Set([
 ])
 
 function validateElementTarget(call: ToolCall, tabId: number, frames: TabFrame[]): ToolAnswer | undefined {
-  // A selector or "the focused element" is self-contained; only
-  // a snapshot index needs a snapshot of the same document to resolve.
+  // A selector or the focused element is self-contained; only a snapshot index
+  // needs a snapshot of the same document to resolve.
   if (!INDEX_TARGETED_TOOLS.has(call.name)) return undefined
   if (call.args.index === undefined) return undefined
   const frameId = requestedFrame(call.args)
@@ -1444,6 +1522,85 @@ function sameTargetDocument(call: ToolCall, before: TabFrame[], after: TabFrame[
     && frameDocumentKey(beforeFrame) === frameDocumentKey(afterFrame)
 }
 
+async function dispatchInjectableToolCall(
+  tab: Pick<chrome.tabs.Tab, 'id' | 'url' | 'title'> & { windowId?: number },
+  executionFrames: TabFrame[],
+  call: ToolCall,
+  effectiveBudget: ContentBudget,
+  sharePageContent: 'ask' | 'auto' | 'off',
+  approval: ApprovalPrompt | undefined,
+  signal: AbortSignal | undefined,
+  targetStillAllowed: (() => boolean) | undefined,
+  tabManagement: TabManagementContext,
+): Promise<ToolAnswer> {
+  if (tab.id === undefined) {
+    return { ok: false, error: { code: 'no-active-tab', message: 'No active tab is available for browser operations.' } }
+  }
+  const tabId = tab.id
+  let frames = executionFrames
+  for (let attempt = 0; attempt < CONTENT_SCRIPT_DISPATCH_ATTEMPTS; attempt += 1) {
+    if (attempt > 0) {
+      await sleep(CONTENT_SCRIPT_RETRY_BACKOFF_MS[attempt - 1] ?? 300)
+    }
+    const prepared = await prepareTabForPageTools(tabId, tab.url, signal)
+    if (!prepared) {
+      if (isCancelled(call, signal)) return cancelled()
+      const native = await dispatchTabNativeTool(tabId, tab.url, tab.title, tab.windowId, call, effectiveBudget, signal, targetStillAllowed, tabManagement.commitAction)
+      if (native !== undefined) return native
+      return unavailable('The page is still loading. Call browser_snapshot again in a moment.')
+    }
+    if (attempt > 0) {
+      if (isCancelled(call, signal)) return cancelled()
+      if (targetStillAllowed?.() === false) return targetChanged()
+      frames = await listTabFrames(tabId, tab.url)
+      if (isCancelled(call, signal)) return cancelled()
+      if (targetStillAllowed?.() === false) return targetChanged()
+      const refreshedTargetError = validateElementTarget(call, tabId, frames)
+      if (refreshedTargetError !== undefined) return refreshedTargetError
+      if (approval !== undefined) {
+        const refreshedApproval = approvalPromptForCall(call, sharePageContent, frames)
+        if (refreshedApproval === undefined
+          || !sameApprovalBoundary(approval, refreshedApproval)
+          || (approval.kind === 'action' && !sameTargetDocument(call, executionFrames, frames))) {
+          return unavailable('The page changed while the content script was loading. Call browser_snapshot again before retrying.')
+        }
+      }
+    }
+    try {
+      return await dispatchOnce(
+        tabId,
+        frames,
+        call,
+        effectiveBudget,
+        signal,
+        targetStillAllowed,
+        tabManagement.unrestrictedAccess || sharePageContent === 'auto',
+        tabManagement.commitAction,
+        tabManagement.rollbackActionCommit,
+        tabManagement.contentPolicy,
+        tabManagement.input,
+      )
+    } catch (error: unknown) {
+      if (isCancelled(call, signal)) return cancelled()
+      const trustedFailureAnswer = devToolsFailure(error)
+      if (trustedFailureAnswer !== undefined) return trustedFailureAnswer
+      if (!contentScriptReceiverMissing(error)) {
+        const detail = error instanceof Error ? error.message : String(error)
+        return unavailable(`The browser operation failed after it was dispatched: ${detail}`)
+      }
+      // Manifest content scripts do not run retroactively in tabs that were
+      // already open when an unpacked extension was installed or reloaded.
+      try {
+        await injectContentScript(tabId)
+      } catch {
+        return await dispatchTabNativeTool(tabId, tab.url, tab.title, tab.windowId, call, effectiveBudget, signal, targetStillAllowed, tabManagement.commitAction)
+          ?? unavailable('The content script could not be loaded on this page. Its DOM does not support browser operations.')
+      }
+    }
+  }
+  return unavailable('The content script did not answer after it was loaded. Call browser_snapshot again before retrying.')
+}
+
 /** Parse a model-supplied http(s) URL for tab creation / navigation. */
 export function parseHttpUrl(value: unknown): URL | undefined {
   if (typeof value !== 'string' || value.trim() === '') return undefined
@@ -1460,6 +1617,14 @@ async function removeCreatedTab(tabId: number): Promise<void> {
     await chrome.tabs.remove(tabId)
   } catch {
     // The tab may already have been closed by the user or another tool.
+  }
+}
+
+async function removeCreatedWindow(windowId: number): Promise<void> {
+  try {
+    await chrome.windows.remove(windowId)
+  } catch {
+    // The window may already have been closed by the user or another tool.
   }
 }
 
@@ -1519,6 +1684,12 @@ export async function dispatchOpenTab(
     return cancelled()
   }
 
+  const quota = await consumeHostVisit(parsed)
+  if (!quota.ok) {
+    await removeCreatedTab(tabId)
+    return { ok: false, error: { code: 'action-failed', message: quota.message ?? 'Host visit quota exceeded.' } }
+  }
+
   const navigationWait = waitForNextDocumentReady(tabId, 0, undefined, signal)
   try {
     created = await chrome.tabs.update(tabId, { url: parsed.href })
@@ -1535,6 +1706,12 @@ export async function dispatchOpenTab(
   }
 
   const ready = await navigationWait.ready
+  const loadComplete = await waitForTabStatusComplete(tabId, signal)
+  try {
+    await injectContentScript(tabId)
+  } catch {
+    // Snapshot and later tools may still recover via on-demand injection.
+  }
   if (isCancelled(call, signal)) {
     await removeCreatedTab(tabId)
     return cancelled()
@@ -1555,6 +1732,138 @@ export async function dispatchOpenTab(
   const status = active
     ? `Opened a new tab at ${parsed.href}.`
     : `Opened a new background tab at ${parsed.href}.`
+  if (!ready || !loadComplete || sharePageContent === 'off' || isCancelled(call, signal)) {
+    return {
+      ok: true,
+      result: {
+        text: sharePageContent === 'off'
+          ? `${status} Page content sharing is disabled, so no snapshot was captured.`
+          : `${status} Call browser_snapshot again after the page loads.`,
+      },
+    }
+  }
+
+  try {
+    await prepareTabForPageTools(tabId, parsed.href, signal)
+    const snapshot = await snapshotAfterNavigation(
+      tabId,
+      call,
+      status,
+      budget ?? { maxItems: 60, maxChars: DEFAULT_SNAPSHOT_MAX_CHARS },
+      () => targetStillAllowed(tabId),
+    )
+    if (snapshot !== undefined) return snapshot
+  } catch {
+    // Keep the successful open when the replacement page is not yet readable.
+  }
+  return {
+    ok: true,
+    result: { text: `${status} Call browser_snapshot again after the page loads.` },
+  }
+}
+
+/**
+ * Open a URL in a new browser window, then optionally snapshot it once ready.
+ * Affinity rebinding is owned by the caller via `bindCreatedTab`.
+ *
+ * Creates a blank window first, arms the readiness listener, then navigates so
+ * a fast `document_idle` cannot announce readiness before the listener exists.
+ * Cancellation before affinity bind rolls the orphan window back; after bind
+ * the open is treated as committed.
+ */
+export async function dispatchOpenWindow(
+  call: ToolCall,
+  sharePageContent: 'ask' | 'auto' | 'off',
+  budget: ContentBudget | undefined,
+  authorize: ((prompt: ApprovalPrompt) => Promise<ApprovalAuthorization>) | undefined,
+  signal: AbortSignal | undefined,
+  bindCreatedTab: (tab: chrome.tabs.Tab) => boolean,
+  targetStillAllowed: (tabId: number) => boolean,
+  commitAction?: () => void,
+): Promise<ToolAnswer> {
+  if (isCancelled(call, signal)) return cancelled()
+  const parsed = parseHttpUrl(call.args.url)
+  if (parsed === undefined) {
+    return { ok: false, error: { code: 'action-failed', message: 'url must be a complete http or https URL.' } }
+  }
+  const focused = call.args.focused !== false
+
+  const approval = approvalPromptForCall(call, sharePageContent, [])
+  if (approval !== undefined) {
+    const authorization = authorize === undefined ? 'unavailable' : await authorize(approval)
+    if (isCancelled(call, signal)) return cancelled()
+    if (authorization !== 'approved') return approvalFailure(approval, authorization)
+  }
+
+  let createdWindow: chrome.windows.Window
+  try {
+    createdWindow = await chrome.windows.create({ focused, type: 'normal' })
+  } catch (error: unknown) {
+    return {
+      ok: false,
+      error: {
+        code: 'action-failed',
+        message: error instanceof Error ? error.message : 'Failed to open a new browser window.',
+      },
+    }
+  }
+  if (createdWindow.id === undefined) {
+    return { ok: false, error: { code: 'action-failed', message: 'Chrome created a window without an id.' } }
+  }
+  const windowId = createdWindow.id
+  const initialTab = createdWindow.tabs?.[0]
+  if (initialTab === undefined || initialTab.id === undefined) {
+    await removeCreatedWindow(windowId)
+    return { ok: false, error: { code: 'action-failed', message: 'Chrome created a window without a tab.' } }
+  }
+  let created: chrome.tabs.Tab = initialTab
+  const tabId = initialTab.id
+  if (isCancelled(call, signal)) {
+    await removeCreatedWindow(windowId)
+    return cancelled()
+  }
+
+  const quota = await consumeHostVisit(parsed)
+  if (!quota.ok) {
+    await removeCreatedWindow(windowId)
+    return { ok: false, error: { code: 'action-failed', message: quota.message ?? 'Host visit quota exceeded.' } }
+  }
+
+  const navigationWait = waitForNextDocumentReady(tabId, 0, undefined, signal)
+  try {
+    created = await chrome.tabs.update(tabId, { url: parsed.href })
+  } catch (error: unknown) {
+    navigationWait.cancel()
+    await removeCreatedWindow(windowId)
+    return {
+      ok: false,
+      error: {
+        code: 'action-failed',
+        message: error instanceof Error ? error.message : 'Failed to navigate the new browser window.',
+      },
+    }
+  }
+
+  const ready = await navigationWait.ready
+  if (isCancelled(call, signal)) {
+    await removeCreatedWindow(windowId)
+    return cancelled()
+  }
+  commitAction?.()
+  if (!bindCreatedTab(created.id === undefined ? { ...created, id: tabId } : created)) {
+    await removeCreatedWindow(windowId)
+    return {
+      ok: false,
+      error: { code: 'action-failed', message: 'The new window could not become the controlled browser target.' },
+    }
+  }
+
+  resetTabSnapshot(tabId)
+  if (!targetStillAllowed(tabId)) return targetChanged()
+
+  const status = focused
+    ? `Opened a new window at ${parsed.href}.`
+    : `Opened a new background window at ${parsed.href}.`
   if (!ready || sharePageContent === 'off' || isCancelled(call, signal)) {
     return {
       ok: true,

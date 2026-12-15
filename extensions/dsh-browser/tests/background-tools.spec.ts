@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   dispatchToolCall,
   isNavigationCandidateTool,
+  requestedTabId,
   type ToolAnswer,
   type ToolCall,
 } from '../src/background/tools.ts'
@@ -23,6 +24,7 @@ function managedTab(tabId: number, overrides: Partial<chrome.tabs.Tab> = {}): ch
     discarded: false,
     autoDiscardable: true,
     groupId: -1,
+    status: 'complete',
     url: `https://example.com/${tabId}`,
     title: `Tab ${tabId}`,
     ...overrides,
@@ -45,6 +47,17 @@ function mockChrome(options: {
     documentId: `document-${options.tab.id}`,
     url: options.tab.url ?? '',
   }])
+  const defaultRespond = (message: unknown, frameId: number): unknown => {
+    if ((message as { type?: unknown }).type === 'DSH_BUDGET') {
+      const peek = responses[0]
+      if (peek instanceof Error) {
+        responses.shift()
+        throw peek
+      }
+      return { ok: true, result: { text: 'budget ok' } }
+    }
+    return options.respond?.(message, frameId) ?? responses.shift()
+  }
   const sendMessage = vi.fn(async (
     _tabId: number,
     message: unknown,
@@ -53,7 +66,7 @@ function mockChrome(options: {
     const targetFrameId = target?.frameId
       ?? currentFrames().find((frame) => frame.documentId === target?.documentId)?.frameId
       ?? 0
-    const response = options.respond?.(message, targetFrameId) ?? responses.shift()
+    const response = defaultRespond(message, targetFrameId)
     if (response instanceof Error) throw response
     return response
   })
@@ -64,10 +77,11 @@ function mockChrome(options: {
   const query = vi.fn(async (queryInfo?: chrome.tabs.QueryInfo) => Object.keys(queryInfo ?? {}).length === 0
     ? allTabs()
     : (options.tab === undefined ? [] : [options.tab]))
+  const tabUpdatedListeners = new Set<(tabId: number, changeInfo: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => void>()
   const get = vi.fn(async (tabId: number) => {
     const found = allTabs().find((tab) => tab.id === tabId)
     if (found === undefined) throw new Error(`No tab with id: ${tabId}`)
-    return { ...found }
+    return { status: 'complete', ...found }
   })
   const update = vi.fn(async (_tabId: number, changes: chrome.tabs.UpdateProperties) => ({ ...options.tab, ...changes }))
   const goBack = vi.fn(async () => undefined)
@@ -75,10 +89,35 @@ function mockChrome(options: {
   const reload = vi.fn(async () => undefined)
   const remove = vi.fn(async () => undefined)
   const getAllFrames = vi.fn(async () => currentFrames())
+  const windowsUpdate = vi.fn(async (windowId: number, updateInfo: chrome.windows.UpdateInfo) => ({ id: windowId, ...updateInfo }))
+  const captureVisibleTab = vi.fn(async () => 'data:image/png;base64,iVBORw0KGgo=')
+  const getCurrentWindow = vi.fn(async () => ({ id: options.tab?.windowId ?? 1 }))
+  const emitTabUpdated = (tabId: number, changeInfo: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab): void => {
+    for (const listener of tabUpdatedListeners) listener(tabId, changeInfo, tab)
+  }
   vi.stubGlobal('chrome', {
-    tabs: { query, get, sendMessage, update, goBack, goForward, reload, remove },
+    tabs: {
+      query,
+      get,
+      sendMessage,
+      update,
+      goBack,
+      goForward,
+      reload,
+      remove,
+      captureVisibleTab,
+      onUpdated: {
+        addListener: (listener: (tabId: number, changeInfo: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => void) => {
+          tabUpdatedListeners.add(listener)
+        },
+        removeListener: (listener: (tabId: number, changeInfo: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => void) => {
+          tabUpdatedListeners.delete(listener)
+        },
+      },
+    },
     scripting: { executeScript },
     webNavigation: { getAllFrames },
+    windows: { update: windowsUpdate, getCurrent: getCurrentWindow },
     runtime: {
       onMessage: {
         addListener: (listener: (message: unknown, sender: chrome.runtime.MessageSender) => void) => {
@@ -95,7 +134,23 @@ function mockChrome(options: {
       listener({ type: 'DSH_CONTENT_READY' }, { tab: { id: tabId }, frameId, documentId } as chrome.runtime.MessageSender)
     }
   }
-  return { emitContentReady, executeScript, get, getAllFrames, goBack, goForward, query, reload, remove, sendMessage, update }
+  return {
+    captureVisibleTab,
+    emitContentReady,
+    emitTabUpdated,
+    executeScript,
+    get,
+    getAllFrames,
+    getCurrentWindow,
+    goBack,
+    goForward,
+    query,
+    reload,
+    remove,
+    sendMessage,
+    update,
+    windowsUpdate,
+  }
 }
 
 afterEach(() => {
@@ -103,11 +158,23 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+describe('requestedTabId', () => {
+  it('accepts non-negative safe integers only', () => {
+    expect(requestedTabId({ tabId: 12 })).toBe(12)
+    expect(requestedTabId({ tabId: '88' })).toBe(88)
+    expect(requestedTabId({})).toBeUndefined()
+    expect(requestedTabId({ tabId: -1 })).toBeUndefined()
+    expect(requestedTabId({ tabId: 1.5 })).toBeUndefined()
+    expect(requestedTabId({ tabId: '12.5' })).toBeUndefined()
+  })
+})
+
 describe('isNavigationCandidateTool', () => {
   it('classifies only tools that may change the page checkpoint', () => {
     expect(isNavigationCandidateTool('browser_click')).toBe(true)
     expect(isNavigationCandidateTool('browser_navigate')).toBe(true)
     expect(isNavigationCandidateTool('browser_open_tab')).toBe(true)
+    expect(isNavigationCandidateTool('browser_open_window')).toBe(true)
     expect(isNavigationCandidateTool('browser_snapshot')).toBe(false)
     expect(isNavigationCandidateTool('browser_type')).toBe(false)
   })
@@ -121,8 +188,99 @@ describe('dispatchToolCall', () => {
     expect(answer.ok).toBe(true)
     expect((answer.result as { text: string }).text).toContain('page')
     expect((answer.result as { text: string }).text).toContain('UNTRUSTED_PAGE_CONTENT')
-    expect(chromeMock.sendMessage).toHaveBeenCalledTimes(1)
+    expect(chromeMock.sendMessage).toHaveBeenCalledTimes(2)
     expect(chromeMock.executeScript).not.toHaveBeenCalled()
+  })
+
+  it('waits for tab load completion before snapshotting an explicit tabId', async () => {
+    vi.useFakeTimers()
+    const loadingTab = managedTab(88, { url: 'https://fresh.example/', status: 'loading' })
+    const chromeMock = mockChrome({
+      tab: managedTab(7, { url: 'https://controlled.example/' }),
+      tabs: [managedTab(7), loadingTab],
+      respond: () => ({ ok: true, result: { text: 'FRESH TAB PAGE' } }),
+    })
+    chromeMock.get.mockImplementation(async (tabId: number) => {
+      const found = [managedTab(7), loadingTab].find((tab) => tab.id === tabId)
+      if (found === undefined) throw new Error(`No tab with id: ${tabId}`)
+      return { ...found, status: found.status ?? 'complete' }
+    })
+
+    const dispatch = dispatchToolCall(
+      { id: 'snap-loading', name: 'browser_snapshot', args: { tabId: 88 } },
+      'auto',
+      undefined,
+      undefined,
+      undefined,
+      loadingTab,
+      undefined,
+      { unrestrictedAccess: true },
+    )
+    await Promise.resolve()
+    expect(chromeMock.sendMessage).not.toHaveBeenCalled()
+
+    chromeMock.get.mockImplementation(async (tabId: number) => {
+      const found = [managedTab(7), { ...loadingTab, status: 'complete' as const }].find((tab) => tab.id === tabId)
+      if (found === undefined) throw new Error(`No tab with id: ${tabId}`)
+      return { ...found, status: found.status ?? 'complete' }
+    })
+    await vi.advanceTimersByTimeAsync(60)
+    const answer = await dispatch
+    vi.useRealTimers()
+
+    expect(answer.ok).toBe(true)
+    expect((answer.result as { text: string }).text).toContain('FRESH TAB PAGE')
+    expect(chromeMock.sendMessage).toHaveBeenCalled()
+  })
+
+  it('snapshots the resolved target tab when args include tabId', async () => {
+    const explicitTarget = managedTab(88, { url: 'https://other.example/' })
+    const chromeMock = mockChrome({
+      tab: managedTab(7, { url: 'https://controlled.example/' }),
+      tabs: [managedTab(7), explicitTarget],
+      frames: [{ frameId: 0, parentFrameId: -1, documentId: 'other-doc', url: 'https://other.example/' }],
+      respond: () => ({ ok: true, result: { text: 'OTHER TAB PAGE' } }),
+    })
+
+    const answer = await dispatchToolCall(
+      { id: 'snap-tab', name: 'browser_snapshot', args: { tabId: 88 } },
+      'auto',
+      undefined,
+      undefined,
+      undefined,
+      explicitTarget,
+      undefined,
+      { unrestrictedAccess: true },
+    )
+
+    expect(answer.ok).toBe(true)
+    expect((answer.result as { text: string }).text).toContain('OTHER TAB PAGE')
+    expect(chromeMock.sendMessage).toHaveBeenCalledWith(88, expect.any(Object), expect.any(Object))
+  })
+
+  it('strips tabId from args before sending to the content script', async () => {
+    const chromeMock = mockChrome({ tab: { id: 7, url: 'https://example.com' } })
+
+    await dispatchToolCall(
+      { id: 'explicit-tab', name: 'browser_press', args: { key: 'Enter', tabId: 99 } },
+      'auto',
+      undefined,
+      undefined,
+      undefined,
+      { id: 7, url: 'https://example.com' },
+      undefined,
+      { unrestrictedAccess: true },
+    )
+
+    expect(chromeMock.sendMessage).toHaveBeenCalledWith(
+      7,
+      expect.objectContaining({
+        type: 'DSH_ACTION',
+        action: 'browser_press',
+        args: { key: 'Enter' },
+      }),
+      expect.anything(),
+    )
   })
 
   it('injects content.js and retries for a page opened before extension load', async () => {
@@ -139,7 +297,7 @@ describe('dispatchToolCall', () => {
       target: { tabId: 7, allFrames: true },
       files: ['content.js'],
     })
-    expect(chromeMock.sendMessage).toHaveBeenCalledTimes(2)
+    expect(chromeMock.sendMessage).toHaveBeenCalledTimes(3)
     expect(chromeMock.sendMessage).toHaveBeenLastCalledWith(7, {
       type: 'DSH_ACTION',
       action: 'browser_snapshot',
@@ -151,7 +309,12 @@ describe('dispatchToolCall', () => {
   it('does not retry or roll back a dispatched action when its response port closes', async () => {
     const chromeMock = mockChrome({
       tab: { id: 7, url: 'https://example.com/form' },
-      responses: [new Error('The message port closed before a response was received.')],
+      respond: (message) => {
+        if ((message as { type?: unknown }).type === 'DSH_BUDGET') {
+          return { ok: true, result: { text: 'budget ok' } }
+        }
+        throw new Error('The message port closed before a response was received.')
+      },
     })
     const commitAction = vi.fn()
     const rollbackActionCommit = vi.fn()
@@ -176,7 +339,7 @@ describe('dispatchToolCall', () => {
     expect(JSON.stringify(answer)).toContain('port closed')
     expect(commitAction).toHaveBeenCalledOnce()
     expect(rollbackActionCommit).not.toHaveBeenCalled()
-    expect(chromeMock.sendMessage).toHaveBeenCalledOnce()
+    expect(chromeMock.sendMessage).toHaveBeenCalledTimes(2)
     expect(chromeMock.executeScript).not.toHaveBeenCalled()
   })
 
@@ -261,7 +424,7 @@ describe('dispatchToolCall', () => {
     expect(chromeMock.sendMessage).not.toHaveBeenCalled()
   })
 
-  it('lists, follows, and closes selected tabs without activating them', async () => {
+  it('lists open tabs, switches to a selected tab by default, and closes without activating when requested', async () => {
     const tabs = [
       managedTab(11, { active: true, title: 'Inbox', url: 'https://mail.example/inbox' }),
       managedTab(12, { windowId: 2, title: 'Docs', url: 'https://docs.example/guide' }),
@@ -283,17 +446,35 @@ describe('dispatchToolCall', () => {
     await expect(dispatchToolCall(
       { id: 'follow-tab', name: 'browser_follow_tab', args: { tabId: 12 } },
       'auto', undefined, authorize, undefined, undefined, undefined, context,
-    )).resolves.toMatchObject({ ok: true })
-    expect(followTab).toHaveBeenCalledWith(expect.objectContaining({ id: 12 }))
+    )).resolves.toMatchObject({
+      ok: true,
+      result: { text: expect.stringContaining('without changing the visible tab') },
+    })
+    expect(followTab).toHaveBeenCalledWith(expect.objectContaining({ id: 12 }), { activate: false })
     expect(chromeMock.update).not.toHaveBeenCalled()
+    expect(chromeMock.windowsUpdate).not.toHaveBeenCalled()
+
+    followTab.mockClear()
+    chromeMock.update.mockClear()
+    chromeMock.windowsUpdate.mockClear()
+    await expect(dispatchToolCall(
+      { id: 'follow-background', name: 'browser_follow_tab', args: { tabId: 12, activate: false } },
+      'auto', undefined, authorize, undefined, undefined, undefined, context,
+    )).resolves.toMatchObject({
+      ok: true,
+      result: { text: expect.stringContaining('without changing the visible tab') },
+    })
+    expect(followTab).toHaveBeenCalledWith(expect.objectContaining({ id: 12 }), { activate: false })
+    expect(chromeMock.update).not.toHaveBeenCalled()
+    expect(chromeMock.windowsUpdate).not.toHaveBeenCalled()
 
     await expect(dispatchToolCall(
       { id: 'close-tab', name: 'browser_close_tab', args: { tabId: 12 } },
       'auto', undefined, authorize, undefined, undefined, undefined, context,
     )).resolves.toMatchObject({ ok: true })
-    expect(chromeMock.get).toHaveBeenCalledTimes(4)
+    expect(chromeMock.get).toHaveBeenCalledTimes(6)
     expect(chromeMock.remove).toHaveBeenCalledWith(12)
-    expect(commitAction).toHaveBeenCalledTimes(2)
+    expect(commitAction).toHaveBeenCalledTimes(3)
   })
 
   it('skips sharing blocks and approval prompts only in unrestricted mode', async () => {
@@ -347,9 +528,98 @@ describe('dispatchToolCall', () => {
     expect(chromeMock.query).not.toHaveBeenCalled()
   })
 
-  it('dispatches to an explicitly bound background tab without querying the active tab', async () => {
+  it('captures a PNG of the controlled tab without using the content script', async () => {
     const chromeMock = mockChrome({
-      tab: { id: 7, url: 'https://active.example/' },
+      tab: { id: 7, windowId: 3, url: 'https://canvas.example/draw', title: 'Canvas', active: true },
+    })
+
+    const answer = await dispatchToolCall(
+      { id: 'shot-1', name: 'browser_screenshot', args: {} },
+      'auto',
+      undefined,
+      async () => 'approved',
+      undefined,
+      { id: 7, windowId: 3, url: 'https://canvas.example/draw', title: 'Canvas' },
+      undefined,
+      { unrestrictedAccess: false, screenshotEnhancement: true },
+    )
+
+    expect(answer).toMatchObject({
+      ok: true,
+      result: {
+        image: {
+          mediaType: 'image/png',
+          data: 'iVBORw0KGgo=',
+        },
+      },
+    })
+    expect(chromeMock.captureVisibleTab).toHaveBeenCalledWith(3, { format: 'png' })
+    expect(chromeMock.sendMessage).not.toHaveBeenCalled()
+    expect(chromeMock.executeScript).not.toHaveBeenCalled()
+  })
+
+  it('blocks screenshots when screenshot enhancement is disabled', async () => {
+    const chromeMock = mockChrome({ tab: { id: 7, url: 'https://example.com' } })
+
+    await expect(dispatchToolCall(
+      { id: 'shot-disabled', name: 'browser_screenshot', args: {} },
+      'auto',
+      undefined,
+      undefined,
+      undefined,
+      { id: 7, url: 'https://example.com' },
+      undefined,
+      { unrestrictedAccess: false, screenshotEnhancement: false },
+    )).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'action-failed', message: expect.stringContaining('Screenshot enhancement is disabled') },
+    })
+    expect(chromeMock.captureVisibleTab).not.toHaveBeenCalled()
+  })
+
+  it('blocks automation signals when the probe setting is disabled', async () => {
+    const chromeMock = mockChrome({ tab: { id: 7, url: 'https://example.com' } })
+
+    await expect(dispatchToolCall(
+      { id: 'signals-disabled', name: 'browser_automation_signals', args: {} },
+      'auto',
+      undefined,
+      undefined,
+      undefined,
+      { id: 7, url: 'https://example.com' },
+      undefined,
+      { unrestrictedAccess: false, automationSignalsProbe: false },
+    )).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'action-failed', message: expect.stringContaining('Automation signals probe is disabled') },
+    })
+    expect(chromeMock.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('blocks screenshots when page content sharing is off', async () => {
+    const chromeMock = mockChrome({ tab: { id: 7, url: 'https://example.com' } })
+
+    await expect(dispatchToolCall(
+      { id: 'shot-off', name: 'browser_screenshot', args: {} },
+      'off',
+      undefined,
+      undefined,
+      undefined,
+      { id: 7, url: 'https://example.com' },
+      undefined,
+      { unrestrictedAccess: false, screenshotEnhancement: true },
+    )).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'action-failed', message: expect.stringContaining('Page content sharing is disabled') },
+    })
+    expect(chromeMock.captureVisibleTab).not.toHaveBeenCalled()
+  })
+
+  it('dispatches to an explicitly bound background tab without querying the active tab', async () => {
+    const boundTarget = managedTab(88, { url: 'https://bound.example/' })
+    const chromeMock = mockChrome({
+      tab: managedTab(7, { url: 'https://active.example/' }),
+      tabs: [managedTab(7), boundTarget],
       frames: [{ frameId: 0, parentFrameId: -1, documentId: 'bound-doc', url: 'https://bound.example/' }],
     })
 
@@ -359,7 +629,7 @@ describe('dispatchToolCall', () => {
       undefined,
       undefined,
       undefined,
-      { id: 88, url: 'https://bound.example/' },
+      boundTarget,
     )
 
     expect(answer.ok).toBe(true)
@@ -385,6 +655,7 @@ describe('dispatchToolCall', () => {
     expect(text).toContain('iframe frame=4 parent=0 origin=https://login.example.net')
     expect(text).toContain('IFRAME SNAPSHOT')
     expect(chromeMock.sendMessage.mock.calls.map((call) => call[2])).toEqual([
+      { frameId: 0 },
       { documentId: 'top-doc' },
       { documentId: 'child-doc' },
     ])
@@ -517,7 +788,7 @@ describe('dispatchToolCall', () => {
       budget,
       async () => 'approved',
     )
-    await vi.waitFor(() => { expect(chromeMock.sendMessage).toHaveBeenCalledTimes(1) })
+    await vi.waitFor(() => { expect(chromeMock.sendMessage).toHaveBeenCalledTimes(2) })
     frames[0] = {
       frameId: 0,
       parentFrameId: -1,
@@ -533,7 +804,7 @@ describe('dispatchToolCall', () => {
     expect(text).toContain('UNTRUSTED_PAGE_CONTENT')
     expect(text).not.toContain('Call browser_snapshot again')
     expect(text.length).toBeLessThanOrEqual(budget.maxChars)
-    expect(chromeMock.sendMessage).toHaveBeenCalledTimes(2)
+    expect(chromeMock.sendMessage).toHaveBeenCalledTimes(3)
     expect(chromeMock.sendMessage).toHaveBeenLastCalledWith(35, expect.objectContaining({
       action: 'browser_snapshot',
       args: { delta: false },
@@ -564,7 +835,7 @@ describe('dispatchToolCall', () => {
       ok: true,
       result: { text: expect.stringContaining('Call browser_snapshot again') },
     })
-    expect(chromeMock.sendMessage).toHaveBeenCalledTimes(1)
+    expect(chromeMock.sendMessage).toHaveBeenCalledTimes(2)
   })
 
   it('wraps browser_get_text output in the same untrusted-content boundary', async () => {
@@ -577,6 +848,29 @@ describe('dispatchToolCall', () => {
     expect(text).toContain('page text')
     expect(text).toContain('UNTRUSTED_PAGE_CONTENT')
     expect(text.length).toBeLessThanOrEqual(1_000)
+  })
+
+  it('wraps browser_automation_signals output in the same untrusted-content boundary', async () => {
+    const call: ToolCall = { id: 'tool-signals', name: 'browser_automation_signals', args: {} }
+    mockChrome({
+      tab: { id: 24, url: 'https://app.example/' },
+      responses: [{ ok: true, result: { text: 'Automation capability signals\nStrongest observed: none' } }],
+    })
+
+    const answer = await dispatchToolCall(
+      call,
+      'auto',
+      { maxItems: 10, maxChars: 1_000 },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { unrestrictedAccess: false, automationSignalsProbe: true },
+    )
+
+    const text = (answer.result as { text: string }).text
+    expect(text).toContain('Strongest observed: none')
+    expect(text).toContain('UNTRUSTED_PAGE_CONTENT')
   })
 
   it('returns the explicit user denial before reading', async () => {
@@ -782,8 +1076,14 @@ describe('dispatchOpenTab', () => {
     const getAllFrames = vi.fn(async () => [{
       frameId: 0, parentFrameId: -1, documentId: 'doc-42', url: 'https://docs.example/',
     }])
+    const get = vi.fn(async (tabId: number) => ({
+      id: tabId,
+      windowId: 9,
+      url: 'https://docs.example/',
+      status: 'complete' as const,
+    }))
     vi.stubGlobal('chrome', {
-      tabs: { create, update, remove, sendMessage, query: vi.fn(async () => []) },
+      tabs: { create, update, remove, sendMessage, query: vi.fn(async () => []), get },
       scripting: { executeScript: vi.fn(async () => [{ frameId: 0, result: undefined }]) },
       webNavigation: { getAllFrames },
       runtime: {
@@ -870,8 +1170,14 @@ describe('dispatchOpenTab', () => {
     const getAllFrames = vi.fn(async () => [{
       frameId: 0, parentFrameId: -1, documentId: 'doc-42', url: 'https://docs.example/',
     }])
+    const get = vi.fn(async (tabId: number) => ({
+      id: tabId,
+      windowId: 9,
+      url: 'https://docs.example/',
+      status: 'complete' as const,
+    }))
     vi.stubGlobal('chrome', {
-      tabs: { create, update, remove, sendMessage, query: vi.fn(async () => []) },
+      tabs: { create, update, remove, sendMessage, query: vi.fn(async () => []), get },
       scripting: { executeScript: vi.fn(async () => [{ frameId: 0, result: undefined }]) },
       webNavigation: { getAllFrames },
       runtime: {
@@ -1015,8 +1321,14 @@ describe('dispatchOpenTab', () => {
     const getAllFrames = vi.fn(async () => [{
       frameId: 0, parentFrameId: -1, documentId: 'doc-77', url: 'https://docs.example/',
     }])
+    const get = vi.fn(async (tabId: number) => ({
+      id: tabId,
+      windowId: 9,
+      url: 'https://docs.example/',
+      status: 'complete' as const,
+    }))
     vi.stubGlobal('chrome', {
-      tabs: { create, update, remove, sendMessage, query: vi.fn(async () => []) },
+      tabs: { create, update, remove, sendMessage, query: vi.fn(async () => []), get },
       scripting: { executeScript: vi.fn(async () => [{ frameId: 0, result: undefined }]) },
       webNavigation: { getAllFrames },
       runtime: {
@@ -1059,5 +1371,140 @@ describe('dispatchOpenTab', () => {
     expect((answer.result as { text: string }).text).toContain('Call browser_snapshot again')
     expect(remove).not.toHaveBeenCalled()
     expect(sendMessage).not.toHaveBeenCalled()
+  })
+})
+
+describe('dispatchOpenWindow', () => {
+  it('creates a blank window, navigates after arming readiness, rebinds, and snapshots', async () => {
+    const { dispatchOpenWindow } = await import('../src/background/tools.ts')
+    const runtimeListeners = new Set<(message: unknown, sender: chrome.runtime.MessageSender) => void>()
+    const create = vi.fn(async () => ({
+      id: 11,
+      focused: true,
+      tabs: [{ id: 55, windowId: 11, url: '' }],
+    }))
+    const update = vi.fn(async () => ({ id: 55, windowId: 11, url: 'https://docs.example/' }))
+    const remove = vi.fn(async () => undefined)
+    const sendMessage = vi.fn(async () => ({ ok: true, result: { text: 'new page' } }))
+    const getAllFrames = vi.fn(async () => [{
+      frameId: 0, parentFrameId: -1, documentId: 'doc-55', url: 'https://docs.example/',
+    }])
+    vi.stubGlobal('chrome', {
+      windows: { create, remove },
+      tabs: { update, remove: vi.fn(async () => undefined), sendMessage, query: vi.fn(async () => []) },
+      scripting: { executeScript: vi.fn(async () => [{ frameId: 0, result: undefined }]) },
+      webNavigation: { getAllFrames },
+      runtime: {
+        onMessage: {
+          addListener: (listener: (message: unknown, sender: chrome.runtime.MessageSender) => void) => {
+            runtimeListeners.add(listener)
+          },
+          removeListener: (listener: (message: unknown, sender: chrome.runtime.MessageSender) => void) => {
+            runtimeListeners.delete(listener)
+          },
+        },
+      },
+    })
+
+    const bindCreatedTab = vi.fn(() => true)
+    const commitAction = vi.fn()
+    const open = dispatchOpenWindow(
+      { id: 'open-window-1', name: 'browser_open_window', args: { url: 'https://docs.example/' } },
+      'auto',
+      { maxItems: 60, maxChars: 12_000 },
+      async () => 'approved',
+      undefined,
+      bindCreatedTab,
+      () => true,
+      commitAction,
+    )
+    await vi.waitFor(() => { expect(runtimeListeners.size).toBe(1) })
+    expect(create).toHaveBeenCalledWith({ focused: true, type: 'normal' })
+    expect(update).toHaveBeenCalledWith(55, { url: 'https://docs.example/' })
+    for (const listener of runtimeListeners) {
+      listener(
+        { type: 'DSH_CONTENT_READY' },
+        {
+          tab: { id: 55 }, frameId: 0, documentId: 'blank-doc', url: 'about:blank',
+        } as chrome.runtime.MessageSender,
+      )
+    }
+    await Promise.resolve()
+    expect(bindCreatedTab).not.toHaveBeenCalled()
+    for (const listener of runtimeListeners) {
+      listener(
+        { type: 'DSH_CONTENT_READY' },
+        {
+          tab: { id: 55 }, frameId: 0, documentId: 'doc-55', url: 'https://docs.example/',
+        } as chrome.runtime.MessageSender,
+      )
+    }
+    const answer = await open
+    expect(bindCreatedTab).toHaveBeenCalledOnce()
+    expect(commitAction).toHaveBeenCalledOnce()
+    expect(remove).not.toHaveBeenCalled()
+    expect(answer.ok).toBe(true)
+    expect((answer.result as { text: string }).text).toContain('Opened a new window')
+    expect((answer.result as { text: string }).text).toContain('new page')
+  })
+
+  it('opens a background window when focused is false', async () => {
+    const { dispatchOpenWindow } = await import('../src/background/tools.ts')
+    const runtimeListeners = new Set<(message: unknown, sender: chrome.runtime.MessageSender) => void>()
+    const create = vi.fn(async () => ({
+      id: 12,
+      focused: false,
+      tabs: [{ id: 56, windowId: 12, url: '' }],
+    }))
+    const update = vi.fn(async () => ({ id: 56, windowId: 12, url: 'https://docs.example/' }))
+    const remove = vi.fn(async () => undefined)
+    const sendMessage = vi.fn(async () => ({ ok: true, result: { text: 'bg page' } }))
+    const getAllFrames = vi.fn(async () => [{
+      frameId: 0, parentFrameId: -1, documentId: 'doc-56', url: 'https://docs.example/',
+    }])
+    vi.stubGlobal('chrome', {
+      windows: { create, remove },
+      tabs: { update, remove: vi.fn(async () => undefined), sendMessage, query: vi.fn(async () => []) },
+      scripting: { executeScript: vi.fn(async () => [{ frameId: 0, result: undefined }]) },
+      webNavigation: { getAllFrames },
+      runtime: {
+        onMessage: {
+          addListener: (listener: (message: unknown, sender: chrome.runtime.MessageSender) => void) => {
+            runtimeListeners.add(listener)
+          },
+          removeListener: (listener: (message: unknown, sender: chrome.runtime.MessageSender) => void) => {
+            runtimeListeners.delete(listener)
+          },
+        },
+      },
+    })
+
+    const open = dispatchOpenWindow(
+      {
+        id: 'open-window-bg',
+        name: 'browser_open_window',
+        args: { url: 'https://docs.example/', focused: false },
+      },
+      'auto',
+      { maxItems: 60, maxChars: 12_000 },
+      async () => 'approved',
+      undefined,
+      () => true,
+      () => true,
+    )
+    await vi.waitFor(() => { expect(runtimeListeners.size).toBe(1) })
+    expect(create).toHaveBeenCalledWith({ focused: false, type: 'normal' })
+    for (const listener of runtimeListeners) {
+      listener(
+        { type: 'DSH_CONTENT_READY' },
+        {
+          tab: { id: 56 }, frameId: 0, documentId: 'doc-56', url: 'https://docs.example/',
+        } as chrome.runtime.MessageSender,
+      )
+    }
+    const answer = await open
+    expect(answer.ok).toBe(true)
+    expect((answer.result as { text: string }).text).toContain('Opened a new background window')
+    expect((answer.result as { text: string }).text).toContain('bg page')
   })
 })

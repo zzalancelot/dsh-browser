@@ -13,7 +13,7 @@ import type { BridgeCaps } from '@yuxianglin/dsh-bridge-browser/src/protocol.ts'
 import type { ServerFrame } from '@yuxianglin/dsh-bridge-browser/src/protocol.ts'
 import type { BridgeState, BridgeStopReason } from '../background/bridge.ts'
 import type { AffinityTab, TabAffinityDecision, TabAffinityState } from '../background/tab-affinity.ts'
-import { connectPanel, PanelRpcError, type BridgeInstance, type DevToolsStatus, type DiscoveryStatus, type PanelApi, type PanelSettings } from './api.ts'
+import { connectPanel, PanelRpcError, type AutomationSignalsSnapshot, type BridgeInstance, type DevToolsStatus, type DiscoveryStatus, type PanelApi, type PanelSettings } from './api.ts'
 import { renderMarkdown } from './markdown.ts'
 import whaleUrl from '../../assets/icons/deepseek-256.png'
 import type { ApprovalDecision, ApprovalRequest } from '../security/approval.ts'
@@ -507,6 +507,74 @@ function tabLabel(tab: AffinityTab | null, unknownTab: string): string {
   } catch {
     return unknownTab
   }
+}
+
+function tabHostname(tab: AffinityTab | null): string | null {
+  try {
+    const hostname = new URL(tab?.url ?? '').hostname
+    return hostname === '' ? null : hostname
+  } catch {
+    return null
+  }
+}
+
+function showsControlledStrip(state: TabAffinityState | null): boolean {
+  if (state === null || state.controlled === null) return false
+  if (state.status === 'unbound' || state.status === 'following') return true
+  return false
+}
+
+function ControlledPageStrip({
+  state,
+  copy,
+  probeEnabled,
+  signals,
+}: {
+  state: TabAffinityState | null
+  copy: PanelCopy
+  probeEnabled: boolean
+  signals: AutomationSignalsSnapshot | null | undefined
+}): React.JSX.Element | null {
+  if (!showsControlledStrip(state) || state === null || state.controlled === null) return null
+  const label = tabLabel(state.controlled, copy.tabHandoff.unknownTab)
+  const host = tabHostname(state.controlled)
+  const detail = host !== null && host !== label ? host : null
+  const tooltip = state.controlled.url.trim() === '' ? label : state.controlled.url
+  const level = signals?.level
+  const signalsValue = signals === undefined
+    ? copy.controlledPage.signalsPending
+    : signals === null
+      ? copy.controlledPage.signalsUnavailable
+      : copy.controlledPage.signalsLevel(signals.level)
+  return (
+    <div className="controlled-page-block">
+      <div className="controlled-page" role="status" title={tooltip}>
+        <span className="controlled-page-label">{copy.controlledPage.label}</span>
+        <span className="controlled-page-title">{label}</span>
+        {detail !== null && <span className="controlled-page-host">{detail}</span>}
+      </div>
+      {probeEnabled && (
+        <div
+          className="controlled-page-signals"
+          role="status"
+          title={copy.controlledPage.signalsHint}
+          aria-label={signalsValue}
+        >
+          <span className="controlled-page-signals-label">{copy.controlledPage.signalsLabel}</span>
+          <div className="controlled-page-signals-meter" data-level={level ?? 0}>
+            {([1, 2, 3, 4, 5] as const).map((n) => (
+              <span
+                key={n}
+                data-n={n}
+                className={`controlled-page-signals-seg${level !== undefined && n <= level ? ' is-on' : ''}`}
+              />
+            ))}
+          </div>
+          <span className="controlled-page-signals-value">{signalsValue}</span>
+        </div>
+      )}
+    </div>
+  )
 }
 
 function TabAffinityBanner({
@@ -1049,9 +1117,32 @@ export function App(): React.JSX.Element {
         approvalNotifications: raw?.approvalNotifications ?? true,
         autoResumeSession: raw?.autoResumeSession ?? true,
         askOnTabSwitch: raw?.askOnTabSwitch ?? true,
+        screenshotEnhancement: raw?.screenshotEnhancement ?? false,
+        automationSignalsProbe: raw?.automationSignalsProbe ?? false,
+        stealthMode: raw?.stealthMode ?? true,
+        writeObservationAttribute: raw?.writeObservationAttribute ?? false,
       })
     })
   }, [])
+
+  const probeEnabled = settings?.automationSignalsProbe === true
+  const controlledKey = tabAffinity?.controlled === null || tabAffinity?.controlled === undefined
+    ? ''
+    : `${tabAffinity.controlled.tabId}:${tabAffinity.controlled.url}`
+  const showControlled = showsControlledStrip(tabAffinity)
+  useEffect(() => {
+    if (!probeEnabled || !showControlled || controlledKey === '') {
+      setAutomationSignals(undefined)
+      return
+    }
+    let cancelled = false
+    setAutomationSignals(undefined)
+    void api.probeAutomationSignals().then(
+      (snapshot) => { if (!cancelled) setAutomationSignals(snapshot) },
+      () => { if (!cancelled) setAutomationSignals(null) },
+    )
+    return () => { cancelled = true }
+  }, [api, probeEnabled, showControlled, controlledKey])
 
   // Developer-tools state lives in the background: it owns the debugger
   // attachment and reports every change here.
@@ -1062,6 +1153,7 @@ export function App(): React.JSX.Element {
   // Discovery state reported by the background. 'not-found' is terminal for the
   // current panel lease, so the status chip can say so instead of "未连接".
   const [discovery, setDiscovery] = useState<DiscoveryStatus>('idle')
+  const [automationSignals, setAutomationSignals] = useState<AutomationSignalsSnapshot | null | undefined>(undefined)
   const [bridgeAddress, setBridgeAddress] = useState<string | null>(null)
   // Manual scan from the settings page: the only writer of this list.
   const [detecting, setDetecting] = useState(false)
@@ -2863,6 +2955,66 @@ export function App(): React.JSX.Element {
             />
             <span className="setting-toggle-control" aria-hidden="true"><span /></span>
           </label>
+          <label className="setting-toggle">
+            <span className="setting-toggle-copy">
+              <strong>{copy.settings.screenshotEnhancement}</strong>
+              <small>{copy.settings.screenshotEnhancementHelp}</small>
+            </span>
+            <input
+              className="setting-toggle-input"
+              type="checkbox"
+              checked={settings?.screenshotEnhancement ?? false}
+              onChange={(event) => setSettings((current) => current === null
+                ? current
+                : { ...current, screenshotEnhancement: event.target.checked })}
+            />
+            <span className="setting-toggle-control" aria-hidden="true"><span /></span>
+          </label>
+          <label className="setting-toggle">
+            <span className="setting-toggle-copy">
+              <strong>{copy.settings.automationSignalsProbe}</strong>
+              <small>{copy.settings.automationSignalsProbeHelp}</small>
+            </span>
+            <input
+              className="setting-toggle-input"
+              type="checkbox"
+              checked={settings?.automationSignalsProbe ?? false}
+              onChange={(event) => setSettings((current) => current === null
+                ? current
+                : { ...current, automationSignalsProbe: event.target.checked })}
+            />
+            <span className="setting-toggle-control" aria-hidden="true"><span /></span>
+          </label>
+          <label className="setting-toggle">
+            <span className="setting-toggle-copy">
+              <strong>{copy.settings.stealthMode}</strong>
+              <small>{copy.settings.stealthModeHelp}</small>
+            </span>
+            <input
+              className="setting-toggle-input"
+              type="checkbox"
+              checked={settings?.stealthMode ?? true}
+              onChange={(event) => setSettings((current) => current === null
+                ? current
+                : { ...current, stealthMode: event.target.checked })}
+            />
+            <span className="setting-toggle-control" aria-hidden="true"><span /></span>
+          </label>
+          <label className="setting-toggle">
+            <span className="setting-toggle-copy">
+              <strong>{copy.settings.writeObservationAttribute}</strong>
+              <small>{copy.settings.writeObservationAttributeHelp}</small>
+            </span>
+            <input
+              className="setting-toggle-input"
+              type="checkbox"
+              checked={settings?.writeObservationAttribute ?? false}
+              onChange={(event) => setSettings((current) => current === null
+                ? current
+                : { ...current, writeObservationAttribute: event.target.checked })}
+            />
+            <span className="setting-toggle-control" aria-hidden="true"><span /></span>
+          </label>
         </div>
         <section className="relay-config" aria-labelledby="relay-title">
           <div className="relay-heading">
@@ -3022,6 +3174,12 @@ export function App(): React.JSX.Element {
             aria-label={copy.app.openSettings} title={copy.app.settings}><SettingsIcon /></button>
         </div>
       </header>
+      <ControlledPageStrip
+        state={tabAffinity}
+        copy={copy}
+        probeEnabled={settings?.automationSignalsProbe === true}
+        signals={automationSignals}
+      />
       <TabAffinityBanner
         state={tabAffinity}
         copy={copy}

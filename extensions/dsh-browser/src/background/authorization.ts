@@ -5,15 +5,23 @@ import type { TabFrame } from './frames.ts'
 import type { ApprovalAuthorization, ApprovalPrompt } from '../security/approval.ts'
 import { getUiLocale, type UiLocale } from '../i18n.ts'
 
-const PAGE_READS = new Set(['browser_snapshot', 'browser_get_text'])
+const PAGE_READS = new Set([
+  'browser_snapshot',
+  'browser_get_text',
+  'browser_screenshot',
+  'browser_automation_signals',
+])
 const STATE_CHANGING_ACTIONS = new Set([
   'browser_click',
   'browser_type',
+  'browser_focus',
+  'browser_upload',
   'browser_press',
   'browser_clipboard',
   'browser_upload',
   'browser_navigate',
   'browser_open_tab',
+  'browser_open_window',
   'browser_back',
   'browser_forward',
   'browser_reload',
@@ -120,6 +128,43 @@ export function approvalPromptForCall(
   frames: TabFrame[],
   locale: UiLocale = getUiLocale(),
 ): ApprovalPrompt | undefined {
+  // Feishu Markdown is one tool with both a page-read and a state-changing mode.
+  if (call.name === 'browser_feishu_markdown') {
+    if (call.args.action === 'write') {
+      const frameId = requestedFrame(call.args)
+      const target = frames.find((frame) => frame.frameId === frameId) ?? frames.find((frame) => frame.frameId === 0)
+      const origins = uniqueOrigins(target === undefined ? [] : [target], frames)
+      const length = typeof call.args.markdown === 'string' ? call.args.markdown.length : 0
+      return {
+        kind: 'action',
+        action: call.name,
+        summary: localized(
+          locale,
+          `Paste ${length} characters of Markdown into the Feishu document`,
+          `向飞书文档粘贴 ${length} 个字符的 Markdown`,
+        ),
+        origins,
+        canTrust: origins.length === 1,
+      }
+    }
+    if (sharePageContent !== 'ask') return undefined
+    const targetFrames = frames.filter((frame) => frame.frameId === requestedFrame(call.args))
+    return {
+      kind: 'read',
+      action: call.name,
+      summary: localized(
+        locale,
+        call.args.selection === true
+          ? 'Read the Feishu document selection as Markdown'
+          : 'Read the Feishu document as Markdown',
+        call.args.selection === true
+          ? '将飞书文档选区读取为 Markdown'
+          : '将飞书文档读取为 Markdown',
+      ),
+      origins: uniqueOrigins(targetFrames, frames),
+      canTrust: false,
+    }
+  }
   // A screenshot photographs exactly what the user sees — passwords, private
   // messages, account balances included — so it always prompts, regardless of
   // the page-content sharing preference. Only unrestricted access skips it.
@@ -142,20 +187,28 @@ export function approvalPromptForCall(
       action: call.name,
       summary: call.name === 'browser_snapshot'
         ? localized(locale, 'Read the current page and accessible iframes', '读取当前页面及可访问 iframe')
-        : localized(locale, 'Read text from the specified area of the current page', '读取当前页面的指定文本区域'),
+        : call.name === 'browser_screenshot'
+          ? localized(locale, 'Capture a screenshot of the current page', '截取当前页面')
+          : call.name === 'browser_automation_signals'
+            ? localized(
+              locale,
+              'Scan the current page for client-visible anti-automation signals',
+              '扫描当前页面是否存在客户端可见的反自动化信号',
+            )
+            : localized(locale, 'Read text from the specified area of the current page', '读取当前页面的指定文本区域'),
       origins: uniqueOrigins(targetFrames, frames),
       canTrust: false,
     }
   }
 
   if (!STATE_CHANGING_ACTIONS.has(call.name)) return undefined
-  if (call.name === 'browser_open_tab') {
+  if (call.name === 'browser_open_tab' || call.name === 'browser_open_window') {
     const destination = originFromUrl(typeof call.args.url === 'string' ? call.args.url : '')
     return {
       kind: 'action',
       action: call.name,
       summary: summarizeAction(call, locale),
-      // A new tab does not mutate the current page; only the destination matters.
+      // A new tab/window does not mutate the current page; only the destination matters.
       origins: destination === undefined ? [] : [destination],
       canTrust: destination !== undefined,
     }
@@ -221,24 +274,33 @@ function summarizeAction(call: ToolCall, locale: UiLocale): string {
   const frame = typeof call.args.frame === 'number' && call.args.frame !== 0
     ? localized(locale, `, iframe ${call.args.frame}`, `，iframe ${call.args.frame}`)
     : ''
-  const index = typeof call.args.index === 'number' ? call.args.index : '?'
   switch (call.name) {
-    case 'browser_click': {
-      const target = typeof call.args.selector === 'string'
-        ? `selected element (${safeInline(call.args.selector)})`
-        : `element [${index}]`
-      const targetZh = typeof call.args.selector === 'string'
-        ? `选择器元素（${safeInline(call.args.selector)}）`
-        : `元素 [${index}]`
-      const gesture = typeof call.args.action === 'string' && call.args.action !== 'click' ? ` ${call.args.action}` : ''
-      return localized(locale, `${gesture.trim() === '' ? 'Click' : gesture.trim()} ${target}${frame}`, `${gesture === '' ? '点击' : gesture.trim()} ${targetZh}${frame}`)
-    }
+    case 'browser_click': return localized(
+      locale,
+      `Click ${describeTarget(call.args)}${frame}`,
+      `点击${describeTargetZh(call.args)}${frame}`,
+    )
     case 'browser_type': {
       const length = typeof call.args.text === 'string' ? call.args.text.length : 0
       return localized(
         locale,
-        `Enter ${length} characters in element [${index}]${frame} (the text is not shown in this dialog)`,
-        `向元素 [${index}] 输入 ${length} 个字符${frame}（文本内容不会显示在确认框）`,
+        `Enter ${length} characters in ${describeTarget(call.args)}${frame} (the text is not shown in this dialog)`,
+        `向${describeTargetZh(call.args)}输入 ${length} 个字符${frame}（文本内容不会显示在确认框）`,
+      )
+    }
+    case 'browser_focus': return localized(
+      locale,
+      `Focus ${describeTarget(call.args)}${frame}`,
+      `聚焦${describeTargetZh(call.args)}${frame}`,
+    )
+    case 'browser_upload': {
+      const name = typeof call.args.name === 'string' && call.args.name !== ''
+        ? call.args.name
+        : typeof call.args.path === 'string' ? basename(call.args.path) : 'file'
+      return localized(
+        locale,
+        `Upload “${safeInline(name)}” to ${describeTarget(call.args)}${frame}`,
+        `上传「${safeInline(name)}」到${describeTargetZh(call.args)}${frame}`,
       )
     }
     case 'browser_press': return localized(
@@ -265,26 +327,53 @@ function summarizeAction(call: ToolCall, locale: UiLocale): string {
           `在新标签页打开 ${destination}`,
         )
     }
-    case 'browser_clipboard': {
-      const writing = call.args.action === 'write'
-      const html = typeof call.args.html === 'string' && call.args.html !== ''
-      return writing
+    case 'browser_open_window': {
+      const destination = displayUrl(typeof call.args.url === 'string' ? call.args.url : '', locale)
+      return call.args.focused === false
         ? localized(
           locale,
-          `Write ${html ? 'text and rich HTML' : 'text'} to the system clipboard`,
-          `向系统剪贴板写入${html ? '文本与富文本' : '文本'}`,
+          `Open a background window at ${destination}`,
+          `在后台新窗口打开 ${destination}`,
         )
-        : localized(locale, 'Paste the clipboard into the page', '把剪贴板内容粘贴到页面')
-    }
-    case 'browser_upload': {
-      const count = Array.isArray(call.args.paths) ? call.args.paths.length : 0
-      return localized(locale, `Attach ${count} local file(s) to a page field`, `向页面字段附加 ${count} 个本地文件`)
+        : localized(
+          locale,
+          `Open a new window at ${destination}`,
+          `在新窗口打开 ${destination}`,
+        )
     }
     case 'browser_back': return localized(locale, 'Go back in browser history (destination domain unknown)', '返回浏览历史上一页（目标域名未知）')
     case 'browser_forward': return localized(locale, 'Go forward in browser history (destination domain unknown)', '前进到浏览历史下一页（目标域名未知）')
     case 'browser_reload': return localized(locale, 'Reload the current page', '重新加载当前页面')
     default: return call.name
   }
+}
+
+function describeTarget(args: Record<string, unknown>): string {
+  if (typeof args.selector === 'string' && args.selector !== '') {
+    return `element matching selector “${safeInline(args.selector, 80)}”`
+  }
+  if (typeof args.text === 'string' && args.text !== '' && args.index === undefined && args.selector === undefined) {
+    // click-by-text only; type uses text as payload
+    return `element with text “${safeInline(args.text)}”`
+  }
+  const index = typeof args.index === 'number' ? args.index : '?'
+  return `element [${index}]`
+}
+
+function describeTargetZh(args: Record<string, unknown>): string {
+  if (typeof args.selector === 'string' && args.selector !== '') {
+    return `匹配选择器「${safeInline(args.selector, 80)}」的元素`
+  }
+  if (typeof args.text === 'string' && args.text !== '' && args.index === undefined && args.selector === undefined) {
+    return `文本为「${safeInline(args.text)}」的元素`
+  }
+  const index = typeof args.index === 'number' ? args.index : '?'
+  return `元素 [${index}]`
+}
+
+function basename(path: string): string {
+  const parts = path.split(/[/\\]/)
+  return parts[parts.length - 1] || path
 }
 
 function displayUrl(value: string, locale: UiLocale): string {

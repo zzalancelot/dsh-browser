@@ -52,6 +52,14 @@ export interface PanelCopy {
     lostBody: string
     useCurrent: string
   }
+  controlledPage: {
+    label: string
+    signalsLabel: string
+    signalsHint: string
+    signalsPending: string
+    signalsUnavailable: string
+    signalsLevel: (level: number) => string
+  }
   question: {
     eyebrow: string
     title: string
@@ -111,6 +119,14 @@ export interface PanelCopy {
     autoResumeSessionHelp: string
     askOnTabSwitch: string
     askOnTabSwitchHelp: string
+    screenshotEnhancement: string
+    screenshotEnhancementHelp: string
+    automationSignalsProbe: string
+    automationSignalsProbeHelp: string
+    stealthMode: string
+    stealthModeHelp: string
+    writeObservationAttribute: string
+    writeObservationAttributeHelp: string
     trustedOrigins: string
     trustedOriginsHelp: string
     trustedOriginInput: string
@@ -337,6 +353,7 @@ const EN: PanelCopy = {
       browser_scroll: 'Scroll page',
       browser_navigate: 'Open page',
       browser_open_tab: 'Open new tab',
+      browser_open_window: 'Open new window',
       browser_list_tabs: 'List open tabs',
       browser_follow_tab: 'Follow tab',
       browser_close_tab: 'Close tab',
@@ -374,6 +391,14 @@ const EN: PanelCopy = {
     lostTitle: 'The controlled tab was closed',
     lostBody: 'Browser actions are paused to avoid operating the wrong page.',
     useCurrent: 'Use current page',
+  },
+  controlledPage: {
+    label: 'CONTROLLING',
+    signalsLabel: 'RISK',
+    signalsHint: 'Heuristic client-visible automation signals. Not a verdict.',
+    signalsPending: 'Checking…',
+    signalsUnavailable: 'Unavailable',
+    signalsLevel: (level) => `Level ${level}`,
   },
   question: {
     eyebrow: 'Waiting for your answer',
@@ -434,6 +459,14 @@ const EN: PanelCopy = {
     autoResumeSessionHelp: 'Reopen the conversation associated with this tab and page path; other pages start a new conversation',
     askOnTabSwitch: 'Ask when switching tabs',
     askOnTabSwitchHelp: 'Ask whether the assistant should follow you to the new tab. When off, it always stays on its original page.',
+    screenshotEnhancement: 'Screenshot enhancement',
+    screenshotEnhancementHelp: 'Allow browser_screenshot when text cannot describe the page. Off by default.',
+    automationSignalsProbe: 'Automation signals probe',
+    automationSignalsProbeHelp: 'Show a 1–5 risk reminder under Controlling and allow browser_automation_signals. Not a verdict. Off by default.',
+    stealthMode: 'Stealth input',
+    stealthModeHelp: 'Reduce mechanical click and scroll fingerprints. On by default. Does not make events trusted.',
+    writeObservationAttribute: 'Write observation attributes',
+    writeObservationAttributeHelp: 'Mirror inventory numbers onto data-dsh-el. Off by default because the attribute is a durable fingerprint.',
     trustedOrigins: 'Always-allowed domains',
     trustedOriginsHelp: 'The approval dialog can trust a domain for the current side-panel session only. Domains added here permanently skip action confirmation when every known origin is trusted. Wildcards include the base domain and subdomains, and stay scoped to their scheme and port; `*.example.com` defaults to HTTPS.',
     trustedOriginInput: 'Domain to always trust (e.g. https://example.com or https://*.example.com)',
@@ -662,6 +695,7 @@ const ZH: PanelCopy = {
       browser_scroll: '滚动页面',
       browser_navigate: '打开页面',
       browser_open_tab: '打开新标签页',
+      browser_open_window: '打开新窗口',
       browser_list_tabs: '列出标签页',
       browser_follow_tab: '跟随标签页',
       browser_close_tab: '关闭标签页',
@@ -699,6 +733,14 @@ const ZH: PanelCopy = {
     lostTitle: '受控标签页已关闭',
     lostBody: '为避免操作错页，浏览器操作已暂停。',
     useCurrent: '使用当前页面',
+  },
+  controlledPage: {
+    label: '正在控制',
+    signalsLabel: '风险',
+    signalsHint: '启发式扫描客户端可见的自动化信号，不是结论。',
+    signalsPending: '检查中…',
+    signalsUnavailable: '不可用',
+    signalsLevel: (level) => `${level} 级`,
   },
   question: {
     eyebrow: '等待你的回答',
@@ -759,6 +801,14 @@ const ZH: PanelCopy = {
     autoResumeSessionHelp: '重新打开当前标签页此页面的会话；其他页面会新建会话',
     askOnTabSwitch: '切换标签页时询问',
     askOnTabSwitchHelp: '切换到其他标签页时，询问助手是否跟随。关闭后助手始终留在原页面。',
+    screenshotEnhancement: '截图增强模式',
+    screenshotEnhancementHelp: '当文本无法描述页面时允许 browser_screenshot。默认关闭。',
+    automationSignalsProbe: '自动化信号探针',
+    automationSignalsProbeHelp: '在「正在控制」下显示 1–5 风险提示，并允许 browser_automation_signals。不是结论。默认关闭。',
+    stealthMode: '隐身输入',
+    stealthModeHelp: '降低点击和滚动的机械指纹。默认开启。不能把事件变成可信事件。',
+    writeObservationAttribute: '写入观察属性',
+    writeObservationAttributeHelp: '把清单编号写到 data-dsh-el。默认关闭，因为该属性是持久指纹。',
     trustedOrigins: '永久免确认域名',
     trustedOriginsHelp: '审批框可只信任本次侧栏会话。这里添加的域名仅在所有已知来源均受信任时免除操作确认。通配符包含主域及其子域，并严格区分协议和端口；`*.example.com` 默认使用 HTTPS。',
     trustedOriginInput: '要永久信任的域名（如 https://example.com 或 https://*.example.com）',

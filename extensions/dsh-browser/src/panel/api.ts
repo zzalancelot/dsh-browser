@@ -8,7 +8,7 @@
 import type { BridgeCaps, RespondResult } from '@yuxianglin/dsh-bridge-browser/src/protocol.ts'
 import type { ServerFrame } from '@yuxianglin/dsh-bridge-browser/src/protocol.ts'
 import type { BridgeState, BridgeStopReason } from '../background/bridge.ts'
-import type { Settings } from '../background/index.ts'
+import type { AutomationSignalsSnapshot, Settings } from '../background/index.ts'
 import type { TabAffinityDecision, TabAffinityState } from '../background/tab-affinity.ts'
 import type { ApprovalDecision, ApprovalRequest } from '../security/approval.ts'
 import { parsePageSelection, type PageSelection } from '../selection.ts'
@@ -16,6 +16,8 @@ import { getUiLocale } from '../i18n.ts'
 
 /** Panel-side subset of the extension settings. */
 export type PanelSettings = Settings
+
+export type { AutomationSignalsSnapshot }
 
 interface RpcFailurePayload {
   code?: unknown
@@ -157,7 +159,15 @@ interface DevToolsDetachResultMessage {
   error?: { message?: unknown }
 }
 
-type BackgroundMessage = RpcResultMessage | RespondResultMessage | SettingsResultMessage | StatusMessage | EventMessage | ApprovalRequestMessage | ApprovalResolvedMessage | TabAffinityMessage | TabAffinityRebindResultMessage | TabAffinityReturnResultMessage | SelectionMessage | SessionResumeHintMessage | DevToolsStatusMessage | DevToolsDetachResultMessage | DiscoveryProgressMessage | DiscoveryResultMessage
+interface AutomationSignalsProbeResultMessage {
+  type: 'automation-signals.probe.result'
+  id: string
+  ok: boolean
+  result?: AutomationSignalsSnapshot | null
+  error?: { message?: string }
+}
+
+type BackgroundMessage = RpcResultMessage | RespondResultMessage | SettingsResultMessage | StatusMessage | EventMessage | ApprovalRequestMessage | ApprovalResolvedMessage | TabAffinityMessage | TabAffinityRebindResultMessage | TabAffinityReturnResultMessage | SelectionMessage | SessionResumeHintMessage | DevToolsStatusMessage | DevToolsDetachResultMessage | DiscoveryProgressMessage | DiscoveryResultMessage | AutomationSignalsProbeResultMessage
 
 /** Structured gateway failure retained for product-level error handling. */
 export class PanelRpcError extends Error {
@@ -216,6 +226,8 @@ export interface PanelApi {
   setActiveSession(sessionId: string, isNew?: boolean): Promise<void>
   updateSettings(settings: Partial<PanelSettings>, options?: { reconnect: boolean }): Promise<void>
   requestStatus(): Promise<void>
+  /** Scan the controlled page for client-visible automation signals. */
+  probeAutomationSignals(): Promise<AutomationSignalsSnapshot | null>
 }
 
 /** Connect to the background service worker and return the panel API. */
@@ -241,6 +253,7 @@ export function connectPanel(): PanelApi {
   const statusListeners = new Set<(state: BridgeState, caps: BridgeCaps | null, discovery: DiscoveryStatus, address?: string, issue?: BridgeStopReason | null) => void>()
   const discoveryProgressListeners = new Set<(progress: DiscoveryProgress) => void>()
   const pendingScans = new Map<string, { resolve: (instances: BridgeInstance[]) => void; reject: (error: Error) => void }>()
+  const pendingProbes = new Map<string, { resolve: (value: AutomationSignalsSnapshot | null) => void; reject: (error: Error) => void }>()
   const eventListeners = new Set<(frame: ServerFrame) => void>()
   const approvalListeners = new Set<(request: ApprovalRequest) => void>()
   const approvalResolvedListeners = new Set<(id: string) => void>()
@@ -309,6 +322,16 @@ export function connectPanel(): PanelApi {
           listener({ done: msg.done, total: msg.total, instances: msg.instances })
         }
         break
+      case 'automation-signals.probe.result': {
+        const entry = pendingProbes.get(msg.id)
+        if (entry === undefined) return
+        pendingProbes.delete(msg.id)
+        if (msg.ok) entry.resolve(msg.result ?? null)
+        else entry.reject(new Error(typeof msg.error?.message === 'string'
+          ? msg.error.message
+          : (getUiLocale() === 'zh' ? '自动化信号探测失败' : 'Automation signals probe failed')))
+        break
+      }
       case 'discovery.result': {
         const entry = pendingScans.get(msg.id)
         if (entry === undefined) return
@@ -391,7 +414,7 @@ export function connectPanel(): PanelApi {
     return cause instanceof Error ? cause : new Error(fallback)
   }
 
-  function failAll(error: Error, preserve?: { kind: 'rpc' | 'respond' | 'rebind' | 'return' | 'settings' | 'devtools' | 'scan'; id: string }): void {
+  function failAll(error: Error, preserve?: { kind: 'rpc' | 'respond' | 'rebind' | 'return' | 'settings' | 'devtools' | 'scan' | 'probe'; id: string }): void {
     for (const [id, entry] of pending) {
       if (preserve?.kind === 'rpc' && preserve.id === id) continue
       entry.reject(error)
@@ -428,6 +451,11 @@ export function connectPanel(): PanelApi {
       entry.reject(error)
       pendingScans.delete(id)
     }
+    for (const [id, entry] of pendingProbes) {
+      if (preserve?.kind === 'probe' && preserve.id === id) continue
+      entry.reject(error)
+      pendingProbes.delete(id)
+    }
   }
 
   function attach(next: chrome.runtime.Port): chrome.runtime.Port {
@@ -462,7 +490,7 @@ export function connectPanel(): PanelApi {
   function invalidate(
     stale: chrome.runtime.Port,
     error: Error,
-    preserve?: { kind: 'rpc' | 'respond' | 'rebind' | 'return' | 'settings' | 'devtools' | 'scan'; id: string },
+    preserve?: { kind: 'rpc' | 'respond' | 'rebind' | 'return' | 'settings' | 'devtools' | 'scan' | 'probe'; id: string },
   ): void {
     if (port !== stale) return
     port = null
@@ -477,7 +505,7 @@ export function connectPanel(): PanelApi {
    */
   function send(
     message: unknown,
-    preserve?: { kind: 'rpc' | 'respond' | 'rebind' | 'return' | 'settings' | 'devtools' | 'scan'; id: string },
+    preserve?: { kind: 'rpc' | 'respond' | 'rebind' | 'return' | 'settings' | 'devtools' | 'scan' | 'probe'; id: string },
   ): Promise<void> {
     const current = port
     if (current !== null) {
@@ -673,6 +701,21 @@ export function connectPanel(): PanelApi {
     onDiscoveryProgress(callback) {
       discoveryProgressListeners.add(callback)
       return () => { discoveryProgressListeners.delete(callback) }
+    },
+    probeAutomationSignals() {
+      const id = crypto.randomUUID()
+      return new Promise<AutomationSignalsSnapshot | null>((resolve, reject) => {
+        const entry = { resolve, reject }
+        pendingProbes.set(id, entry)
+        void send(
+          { type: 'automation-signals.probe', id },
+          { kind: 'probe', id },
+        ).catch((cause: unknown) => {
+          if (pendingProbes.get(id) !== entry) return
+          pendingProbes.delete(id)
+          reject(connectionError(cause))
+        })
+      })
     },
   }
 }

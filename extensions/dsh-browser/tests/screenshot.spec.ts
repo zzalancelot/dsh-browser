@@ -56,7 +56,7 @@ describe('browser_screenshot dispatch', () => {
 
   it('captures the active http tab and returns base64 image metadata', async () => {
     stubChrome({ id: 7, windowId: 3, active: true })
-    const answer = await dispatchToolCall(call(), 'auto', undefined, approve)
+    const answer = await dispatchToolCall(call(), 'auto', undefined, approve, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })
     expect(answer.ok).toBe(true)
     if (!answer.ok) return
     const image = (answer.result as { image: { data: string; mediaType: string } }).image
@@ -66,61 +66,61 @@ describe('browser_screenshot dispatch', () => {
 
   it('passes format and quality through to captureVisibleTab', async () => {
     const { captureVisibleTab } = stubChrome({ active: true })
-    await dispatchToolCall(call({ format: 'jpeg', quality: 60 }), 'auto', undefined, approve)
+    await dispatchToolCall(call({ format: 'jpeg', quality: 60 }), 'auto', undefined, approve, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })
     expect(captureVisibleTab).toHaveBeenCalledWith(3, { format: 'jpeg', quality: 60 })
   })
 
   it('defaults to png without a quality option', async () => {
     const { captureVisibleTab } = stubChrome({ active: true })
-    await dispatchToolCall(call(), 'auto', undefined, approve)
+    await dispatchToolCall(call(), 'auto', undefined, approve, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })
     expect(captureVisibleTab).toHaveBeenCalledWith(3, { format: 'png' })
   })
 
   it('rejects an invalid format', async () => {
     stubChrome({ active: true })
-    const answer = await dispatchToolCall(call({ format: 'webp' }), 'auto', undefined, approve)
+    const answer = await dispatchToolCall(call({ format: 'webp' }), 'auto', undefined, approve, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })
     expect(answer.ok).toBe(false)
     expect(answer.error?.message).toContain('format')
   })
 
   it('rejects an out-of-range quality', async () => {
     stubChrome({ active: true })
-    const answer = await dispatchToolCall(call({ format: 'jpeg', quality: 0 }), 'auto', undefined, approve)
+    const answer = await dispatchToolCall(call({ format: 'jpeg', quality: 0 }), 'auto', undefined, approve, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })
     expect(answer.ok).toBe(false)
     expect(answer.error?.message).toContain('quality')
   })
 
   it('refuses a controlled tab that is not active', async () => {
     stubChrome({ active: false })
-    const answer = await dispatchToolCall(call(), 'auto', undefined, approve)
+    const answer = await dispatchToolCall(call(), 'auto', undefined, approve, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })
     expect(answer.ok).toBe(false)
     expect(answer.error?.message).toContain('not the active tab')
   })
 
   it('refuses protected browser pages with a screenshot-specific message', async () => {
     stubChrome({ url: 'chrome://settings/', active: true })
-    const answer = await dispatchToolCall(call(), 'auto', undefined, approve)
+    const answer = await dispatchToolCall(call(), 'auto', undefined, approve, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })
     expect(answer.ok).toBe(false)
     expect(answer.error?.message).toContain('screenshot')
   })
 
   it('surfaces capture failures from the browser', async () => {
     stubChrome({ active: true }, () => { throw new Error('cannot access contents of the page') })
-    const answer = await dispatchToolCall(call(), 'auto', undefined, approve)
+    const answer = await dispatchToolCall(call(), 'auto', undefined, approve, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })
     expect(answer.ok).toBe(false)
     expect(answer.error?.message).toContain('cannot access contents')
   })
 
   it('is blocked when page content sharing is off', async () => {
     stubChrome({ active: true })
-    const answer = await dispatchToolCall(call(), 'off', undefined, approve)
+    const answer = await dispatchToolCall(call(), 'off', undefined, approve, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })
     expect(answer.ok).toBe(false)
     expect(answer.error?.message).toContain('sharing is disabled')
   })
 
   it('prompts for approval even when sharing is auto', async () => {
     stubChrome({ active: true })
-    await dispatchToolCall(call(), 'auto', undefined, approve)
+    await dispatchToolCall(call(), 'auto', undefined, approve, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })
     expect(approve).toHaveBeenCalledTimes(1)
     const prompt = approve.mock.calls[0]![0]!
     expect(prompt.kind).toBe('read')
@@ -129,13 +129,13 @@ describe('browser_screenshot dispatch', () => {
 
   it('prompts for approval when sharing is ask', async () => {
     stubChrome({ active: true })
-    await dispatchToolCall(call(), 'ask', undefined, approve)
+    await dispatchToolCall(call(), 'ask', undefined, approve, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })
     expect(approve).toHaveBeenCalledTimes(1)
   })
 
   it('skips the prompt under unrestricted access', async () => {
     stubChrome({ active: true })
-    const answer = await dispatchToolCall(call(), 'auto', undefined, undefined, undefined, undefined, undefined, { unrestrictedAccess: true })
+    const answer = await dispatchToolCall(call(), 'auto', undefined, undefined, undefined, undefined, undefined, { unrestrictedAccess: true, screenshotEnhancement: true })
     expect(answer.ok).toBe(true)
     expect(approve).not.toHaveBeenCalled()
   })
@@ -143,7 +143,7 @@ describe('browser_screenshot dispatch', () => {
   it('fails closed when approval is denied', async () => {
     stubChrome({ active: true })
     const deny = vi.fn(async () => 'denied' as const)
-    const answer = await dispatchToolCall(call(), 'auto', undefined, deny)
+    const answer = await dispatchToolCall(call(), 'auto', undefined, deny, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })
     expect(answer.ok).toBe(false)
     expect(answer.error?.message).toContain('denied')
   })

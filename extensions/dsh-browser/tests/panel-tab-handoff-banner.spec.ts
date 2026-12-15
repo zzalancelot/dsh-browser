@@ -79,6 +79,7 @@ describe('tab handoff banner', () => {
       onDevToolsStatus: vi.fn(() => unsubscribe),
       detachDevTools: vi.fn(async () => undefined),
       requestStatus: vi.fn(async () => {}),
+      probeAutomationSignals: vi.fn(async () => null),
       startDiscovery: vi.fn(async () => []),
       cancelDiscovery: vi.fn(async () => {}),
       onDiscoveryProgress: vi.fn(() => unsubscribe),

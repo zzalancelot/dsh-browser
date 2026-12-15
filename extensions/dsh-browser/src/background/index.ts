@@ -55,11 +55,15 @@ import { discoverInstances, planDiscovery, readBridgeConfig } from './discovery.
 import { frameDocumentKey, listTabFrames } from './frames.ts'
 import {
   dispatchOpenTab,
+  dispatchOpenWindow,
   dispatchToolCall,
+  injectContentScript,
   isNavigationCandidateTool,
   isTabManagementTool,
+  requestedTabId,
   resetInputState,
   resetTabSnapshot,
+  type ContentPolicyWire,
   type InputRuntime,
   type ToolAnswer,
   type ToolCall,
@@ -120,6 +124,34 @@ export interface Settings {
   autoResumeSession: boolean
   /** Ask which page the assistant should use when the user switches tabs. */
   askOnTabSwitch: boolean
+  /**
+   * Allow `browser_screenshot` as a visual fallback when text inventory cannot
+   * describe the page. Off by default.
+   */
+  screenshotEnhancement: boolean
+  /**
+   * Show a 1–5 surface-signal reminder under the Controlling strip, and unlock
+   * the optional `browser_automation_signals` tool. Off by default.
+   */
+  automationSignalsProbe: boolean
+  /**
+   * Reduce mechanical click/scroll fingerprints (pointer trail + minimal
+   * scroll). On by default.
+   */
+  stealthMode: boolean
+  /**
+   * Mirror inventory numbers onto `data-dsh-el` attributes. Off by default
+   * because the attribute is a durable page fingerprint.
+   */
+  writeObservationAttribute: boolean
+}
+
+/** Slim probe snapshot pushed to the side panel Controlling strip. */
+export interface AutomationSignalsSnapshot {
+  level: 1 | 2 | 3 | 4 | 5
+  signalCount: number
+  strongest: 'none' | 'weak' | 'strong'
+  url: string
 }
 
 const SETTINGS_DEFAULTS: Settings = {
@@ -134,6 +166,10 @@ const SETTINGS_DEFAULTS: Settings = {
   approvalNotifications: true,
   autoResumeSession: true,
   askOnTabSwitch: true,
+  screenshotEnhancement: false,
+  automationSignalsProbe: false,
+  stealthMode: true,
+  writeObservationAttribute: false,
 }
 
 /**
@@ -591,6 +627,10 @@ function normalizeSettings(candidate: Settings): Settings {
     approvalNotifications: candidate.approvalNotifications !== false,
     autoResumeSession: candidate.autoResumeSession !== false,
     askOnTabSwitch: candidate.askOnTabSwitch !== false,
+    screenshotEnhancement: candidate.screenshotEnhancement === true,
+    automationSignalsProbe: candidate.automationSignalsProbe === true,
+    stealthMode: candidate.stealthMode !== false,
+    writeObservationAttribute: candidate.writeObservationAttribute === true,
   }
 }
 
@@ -1437,11 +1477,58 @@ function commitTabAffinityRebind(
   broadcastTabAffinity()
 }
 
-async function followModelSelectedTab(tab: chrome.tabs.Tab, sessionId?: string): Promise<void> {
+async function followModelSelectedTab(
+  tab: chrome.tabs.Tab,
+  sessionId?: string,
+  options: { activate?: boolean } = {},
+): Promise<void> {
   const summary = summarizeTab(tab)
   if (summary === null) throw new Error('the selected tab has no usable identifier')
   await pageSessionContexts.ready
-  commitTabAffinityRebind(summary, sessionId, 'background')
+  commitTabAffinityRebind(summary, sessionId, options.activate === true ? 'active' : 'background')
+}
+
+function contentPolicyFromSettings(): ContentPolicyWire {
+  return {
+    writeObservationAttribute: settings.writeObservationAttribute,
+    pointerTrail: settings.stealthMode,
+    minimalScroll: settings.stealthMode,
+  }
+}
+
+async function resolvePageToolTarget(
+  call: ToolCall,
+): Promise<{ target: Pick<chrome.tabs.Tab, 'id' | 'url' | 'title' | 'windowId'>; targetStillAllowed?: () => boolean } | ToolAnswer> {
+  const explicitTabId = requestedTabId(call.args)
+  if (explicitTabId !== undefined) {
+    try {
+      const tab = await chrome.tabs.get(explicitTabId)
+      if (tab.id === undefined) {
+        return {
+          ok: false,
+          error: {
+            code: 'action-failed',
+            message: `Tab ${explicitTabId} is no longer open. Call browser_list_tabs again.`,
+          },
+        }
+      }
+      return { target: tab }
+    } catch {
+      return {
+        ok: false,
+        error: {
+          code: 'action-failed',
+          message: `Tab ${explicitTabId} is no longer open. Call browser_list_tabs again.`,
+        },
+      }
+    }
+  }
+  const target = await resolveToolTab(call.sessionId)
+  if ('ok' in target) return target
+  return {
+    target,
+    targetStillAllowed: () => target.id !== undefined && tabAffinity.allowsTarget(target.id, call.sessionId),
+  }
 }
 
 /** 把协商的快照预算下发到受控页（尚未绑定时使用活动页）。 */
@@ -1518,14 +1605,19 @@ function routeToolCall(call: ToolCall): void {
       undefined,
       {
         unrestrictedAccess,
+        screenshotEnhancement: settings.screenshotEnhancement,
+        automationSignalsProbe: settings.automationSignalsProbe,
+        contentPolicy: contentPolicyFromSettings(),
         ...(controlledTabId === undefined ? {} : { controlledTabId }),
-        followTab: (tab) => followModelSelectedTab(tab, call.sessionId),
+        followTab: (tab, options) => followModelSelectedTab(tab, call.sessionId, options),
         input: inputRuntime,
         commitAction,
         rollbackActionCommit,
       },
     )
   }
+  const openCommitted = (name: string, ok: boolean): boolean =>
+    ok && (name === 'browser_open_tab' || name === 'browser_open_window')
   void (isTabManagementTool(call.name)
     ? managementDispatch()
     : isDevToolsTool(call.name)
@@ -1544,24 +1636,51 @@ function routeToolCall(call: ToolCall): void {
           (tabId) => tabAffinity.allowsTarget(tabId, call.sessionId),
           commitAction,
         ))
-    : resolveToolTab(call.sessionId).then((target) => 'ok' in target
+    : call.name === 'browser_open_window'
+    ? resolveOpenTabWindow(call.sessionId).then((target) => 'ok' in target
       ? target
-      : dispatchToolCall(
+      : dispatchOpenWindow(
           call,
           sharePageContent,
           budget,
           (prompt) => authorizeToolCall(prompt, controller.signal, target.windowId, call.sessionId, unrestrictedAccess),
           controller.signal,
-          target,
-          () => target.id !== undefined && tabAffinity.allowsTarget(target.id, call.sessionId),
-          { unrestrictedAccess, input: inputRuntime, commitAction, rollbackActionCommit },
+          (tab) => bindOpenedTab(tab, call.sessionId, { active: call.args.focused !== false }),
+          (tabId) => tabAffinity.allowsTarget(tabId, call.sessionId),
+          commitAction,
+        ))
+    : resolvePageToolTarget(call).then((resolved) => 'ok' in resolved
+      ? resolved
+      : dispatchToolCall(
+          call,
+          sharePageContent,
+          budget,
+          (prompt) => authorizeToolCall(
+            prompt,
+            controller.signal,
+            resolved.target.windowId ?? 0,
+            call.sessionId,
+            unrestrictedAccess,
+          ),
+          controller.signal,
+          resolved.target,
+          resolved.targetStillAllowed,
+          {
+            unrestrictedAccess,
+            screenshotEnhancement: settings.screenshotEnhancement,
+            automationSignalsProbe: settings.automationSignalsProbe,
+            contentPolicy: contentPolicyFromSettings(),
+            input: inputRuntime,
+            commitAction,
+            rollbackActionCommit,
+          },
         ))
   ).then(
     async (answer) => {
       if (activeToolCalls.get(call.id) !== activeCall) return
       // A committed browser_open_tab already rebound affinity; prefer that
       // factual success over a generic cancel that would leave the model wrong.
-      if (controller.signal.aborted && !(call.name === 'browser_open_tab' && answer.ok)) {
+      if (controller.signal.aborted && !openCommitted(call.name, answer.ok)) {
         if (activeToolCalls.get(call.id) === activeCall) {
           bridge?.send({
             t: 'tool.result',
@@ -2150,6 +2269,79 @@ chrome.runtime.onConnect.addListener((port) => {
             } catch { /* port closed */ }
           },
         )
+        break
+      }
+      case 'automation-signals.probe': {
+        const request = message as { id?: unknown }
+        if (typeof request.id !== 'string') break
+        const requestId = request.id
+        void settingsReady.then(async () => {
+          const reply = (payload: {
+            ok: boolean
+            result?: AutomationSignalsSnapshot | null
+            error?: { message: string }
+          }): void => {
+            try {
+              port.postMessage({ type: 'automation-signals.probe.result', id: requestId, ...payload })
+            } catch { /* port closed */ }
+          }
+          try {
+            const controlled = tabAffinity.snapshot().controlled
+            if (controlled === null || !/^https?:\/\//i.test(controlled.url)) {
+              reply({ ok: true, result: null })
+              return
+            }
+            const tabId = controlled.tabId
+            const ask = (): Promise<unknown> => chrome.tabs.sendMessage(tabId, { type: 'DSH_AUTOMATION_SIGNALS' })
+            let response: unknown
+            try {
+              response = await ask()
+            } catch (error: unknown) {
+              const missing = error instanceof Error && error.message.includes('Receiving end does not exist')
+              if (!missing) {
+                reply({ ok: true, result: null })
+                return
+              }
+              try {
+                await injectContentScript(tabId)
+                response = await ask()
+              } catch {
+                reply({ ok: true, result: null })
+                return
+              }
+            }
+            const report = (response as {
+              ok?: unknown
+              result?: { report?: Record<string, unknown> }
+            } | null)?.result?.report
+            const level = report?.level
+            if (response === null
+              || typeof response !== 'object'
+              || (response as { ok?: unknown }).ok !== true
+              || report === undefined
+              || (level !== 1 && level !== 2 && level !== 3 && level !== 4 && level !== 5)) {
+              reply({ ok: true, result: null })
+              return
+            }
+            const strongest = report.strongest === 'strong' || report.strongest === 'weak'
+              ? report.strongest
+              : 'none'
+            reply({
+              ok: true,
+              result: {
+                level,
+                signalCount: typeof report.signalCount === 'number' ? report.signalCount : 0,
+                strongest,
+                url: typeof report.url === 'string' ? report.url : controlled.url,
+              },
+            })
+          } catch (error: unknown) {
+            reply({
+              ok: false,
+              error: { message: error instanceof Error ? error.message : String(error) },
+            })
+          }
+        })
         break
       }
       case 'discovery.start': {
