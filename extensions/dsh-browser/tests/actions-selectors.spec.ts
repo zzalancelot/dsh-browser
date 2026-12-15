@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runAction } from '../src/content/actions.ts'
 import type { ElementIds } from '../src/content/ids.ts'
 
-const BUDGET = { maxItems: 20, maxForms: 10, maxChars: 2_000 }
+const BUDGET = { maxItems: 20, maxForms: 10, maxHiddenForms: 40, maxChars: 2_000 }
 
 function emptyIds(): ElementIds {
   return {

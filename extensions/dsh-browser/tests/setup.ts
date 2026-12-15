@@ -16,10 +16,18 @@ const FAKE_RECT: DOMRect = {
   toJSON: () => ({}),
 }
 
-Object.defineProperty(Element.prototype, 'getBoundingClientRect', {
+if (typeof Element !== 'undefined') Object.defineProperty(Element.prototype, 'getBoundingClientRect', {
   configurable: true,
   value: function getBoundingClientRect(this: Element): DOMRect {
     return FAKE_RECT
+  },
+})
+
+if (typeof Element !== 'undefined') Object.defineProperty(Element.prototype, 'scrollIntoView', {
+  configurable: true,
+  writable: true,
+  value: function scrollIntoView(): void {
+    // jsdom has no layout; production code may call this after resolving a target.
   },
 })
 

@@ -10,12 +10,35 @@
  * @module
  */
 
-import { pageText, truncate } from './extract.ts'
+import {
+  accessibleName,
+  hasPointerCursor,
+  isClickableTarget,
+  isVisible,
+  pageText,
+  querySelectorAllDeep,
+  documentHasOpenOverlay,
+  InvalidSelectorError,
+  truncate,
+} from './extract.ts'
 import { findElements, LocatorError, parseLocatorQuery, renderFound } from './find.ts'
 import type { ElementIds } from './ids.ts'
+import {
+  feishuDomToMarkdown,
+  findFeishuDocRoot,
+  focusFeishuEditor,
+  isFeishuDocPage,
+} from './feishu-doc.ts'
 import { dispatchPaste } from './paste.ts'
 import type { SnapshotBudget } from './snapshot.ts'
-import { buildSnapshot, renderSnapshot } from './snapshot.ts'
+import {
+  buildSnapshot,
+  renderSnapshot,
+  SnapshotInvalidSelectorError,
+  SnapshotRegionError,
+} from './snapshot.ts'
+import { collectAutomationSignals, renderAutomationSignals } from './automation-signals.ts'
+import { getContentPolicy } from './policy.ts'
 
 /** A settled action result. */
 export interface ActionResult {
@@ -136,7 +159,7 @@ function elementOrThrow(ids: ElementIds, index: number): Element {
 /** Error carrying a stable wire code. */
 export class ActionError extends Error {
   constructor(
-    readonly code: 'action-failed' | 'bad-args' | 'input-unavailable',
+    readonly code: 'action-failed' | 'bad-args' | 'no-match' | 'ambiguous-match',
     message: string,
   ) {
     super(message)
@@ -147,10 +170,6 @@ export class ActionError extends Error {
 /**
  * Resolve the element a model action refers to: a stable inventory index or a
  * CSS selector. Exactly one form is allowed; both and neither are caller bugs.
- *
- * @param args - raw tool arguments.
- * @param ids - the frame's element registry.
- * @returns the addressed element.
  */
 export function resolveActionTarget(args: Record<string, unknown>, ids: ElementIds): Element {
   const hasIndex = args.index !== undefined
@@ -174,19 +193,245 @@ export function resolveActionTarget(args: Record<string, unknown>, ids: ElementI
   return found
 }
 
-/** React-compatible value write: native setter + input/change events. */
+/** React-compatible value write: native setter + beforeinput/input/change events. */
 function setNativeValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const previous = input.value
   const prototype = input instanceof HTMLTextAreaElement
     ? HTMLTextAreaElement.prototype
     : HTMLInputElement.prototype
   const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set
+  dispatchBeforeInput(input, value, previous === '' ? 'insertText' : 'insertReplacementText')
   if (setter === undefined) {
     input.value = value
   } else {
     setter.call(input, value)
   }
-  input.dispatchEvent(new Event('input', { bubbles: true }))
+  input.dispatchEvent(new InputEvent('input', { bubbles: true, data: value, inputType: 'insertText' }))
   input.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+function dispatchBeforeInput(target: EventTarget, data: string, inputType: string): void {
+  try {
+    target.dispatchEvent(new InputEvent('beforeinput', {
+      bubbles: true,
+      cancelable: true,
+      data,
+      inputType,
+    }))
+  } catch {
+    // jsdom / older engines may lack InputEvent; skip without failing the write.
+  }
+}
+
+/** How an action addressed its target. */
+interface ResolvedTarget {
+  element: Element
+  label: string
+  /** Skip scrollIntoView for visually hidden form controls. */
+  skipScroll: boolean
+}
+
+/**
+ * Resolve `index` | `selector` | `text` (mutually exclusive) to one element.
+ * @param mode - `click` allows text targeting; `type`/`focus`/`upload` do not.
+ */
+function resolveTarget(
+  ids: ElementIds,
+  args: Record<string, unknown>,
+  mode: 'click' | 'type' | 'focus' | 'upload',
+): ResolvedTarget {
+  const hasIndex = args.index !== undefined
+  const hasSelector = typeof args.selector === 'string' && args.selector !== ''
+  // For type/upload, `text` is the payload / unused; only click uses text targeting.
+  const hasTextTarget = mode === 'click' && typeof args.text === 'string' && args.text !== ''
+  const modes = [hasIndex, hasSelector, hasTextTarget].filter(Boolean).length
+  if (modes === 0) {
+    throw new ActionError(
+      'bad-args',
+      mode === 'click'
+        ? 'Provide exactly one of index, selector, or text to address the element.'
+        : 'Provide exactly one of index or selector to address the element.',
+    )
+  }
+  if (modes > 1) {
+    throw new ActionError('bad-args', 'index, selector, and text addressing are mutually exclusive; provide only one.')
+  }
+
+  if (hasIndex) {
+    const index = numberArg(args, 'index')
+    const el = elementOrThrow(ids, index)
+    return {
+      element: el,
+      label: `[${index}]`,
+      skipScroll: !isVisible(el),
+    }
+  }
+
+  if (hasSelector) {
+    const selector = args.selector as string
+    const allowHidden = args.allowHidden === true
+    const nth = optionalNth(args)
+    let matches: Element[]
+    try {
+      matches = querySelectorAllDeep(document, selector)
+    } catch (error) {
+      if (error instanceof InvalidSelectorError) {
+        throw new ActionError('bad-args', error.message)
+      }
+      throw error
+    }
+    const candidates = allowHidden ? matches : matches.filter((el) => isVisible(el))
+    if (candidates.length === 0) {
+      throw new ActionError(
+        'no-match',
+        allowHidden
+          ? `No element matched selector: ${selector}`
+          : `No visible element matched selector: ${selector}. Pass allowHidden=true to target hidden matches.`,
+      )
+    }
+    if (nth !== undefined) {
+      if (nth < 0 || nth >= candidates.length) {
+        throw new ActionError(
+          'no-match',
+          `selector "${selector}" matched ${candidates.length} element(s); nth=${nth} is out of range (0..${candidates.length - 1}).`,
+        )
+      }
+      const el = candidates[nth]!
+      return { element: el, label: `selector "${selector}" nth=${nth}`, skipScroll: !isVisible(el) }
+    }
+    if (candidates.length > 1) {
+      throw new ActionError('ambiguous-match', formatAmbiguous(selector, candidates))
+    }
+    const el = candidates[0]!
+    return { element: el, label: `selector "${selector}"`, skipScroll: !isVisible(el) }
+  }
+
+  const needle = (args.text as string).trim()
+  const exact = args.exact !== false
+  const nth = optionalNth(args)
+  const textMatches = findByVisibleText(needle, exact)
+  if (textMatches.length === 0) {
+    throw new ActionError('no-match', `No visible element matched text: "${needle}"`)
+  }
+  const chosen = nth !== undefined
+    ? (() => {
+      if (nth < 0 || nth >= textMatches.length) {
+        throw new ActionError(
+          'no-match',
+          `text "${needle}" matched ${textMatches.length} element(s); nth=${nth} is out of range (0..${textMatches.length - 1}).`,
+        )
+      }
+      return textMatches[nth]!
+    })()
+    : textMatches.length === 1
+    ? textMatches[0]!
+    : pickDeepestSmallest(textMatches)
+  if (nth === undefined && textMatches.length > 1 && !sameClickableLift(textMatches, chosen)) {
+    // Multiple distinct clickable lifts — require nth.
+    const lifts = textMatches.map((el) => liftClickable(el))
+    const unique = uniqueElements(lifts)
+    if (unique.length > 1) {
+      throw new ActionError('ambiguous-match', formatAmbiguous(`text "${needle}"`, unique))
+    }
+  }
+  const target = liftClickable(chosen)
+  return {
+    element: target,
+    label: `text "${needle}"`,
+    skipScroll: false,
+  }
+}
+
+function optionalNth(args: Record<string, unknown>): number | undefined {
+  if (args.nth === undefined) return undefined
+  if (typeof args.nth !== 'number' || !Number.isInteger(args.nth) || args.nth < 0) {
+    throw new ActionError('bad-args', `nth must be a non-negative integer; received ${String(args.nth)}.`)
+  }
+  return args.nth
+}
+
+function formatAmbiguous(query: string, candidates: Element[]): string {
+  const preview = candidates.slice(0, 5).map((el, i) => {
+    const name = accessibleName(el)
+    return `  #${i}: ${el.tagName.toLowerCase()} "${name}"`
+  }).join('\n')
+  const more = candidates.length > 5 ? `\n  …and ${candidates.length - 5} more` : ''
+  return `Ambiguous match for ${query}: ${candidates.length} candidates. Pass nth to disambiguate.\n${preview}${more}`
+}
+
+function findByVisibleText(needle: string, exact: boolean): Element[] {
+  const matches: Element[] = []
+  const walk = (root: Document | Element | ShadowRoot): void => {
+    const nodes = root.querySelectorAll('*')
+    for (const el of nodes) {
+      if (!isVisible(el)) continue
+      const text = (el.textContent ?? '').replace(/\s+/g, ' ').trim()
+      const hit = exact ? text === needle : text.includes(needle)
+      if (hit) matches.push(el)
+      if (el.shadowRoot !== null) walk(el.shadowRoot)
+    }
+  }
+  walk(document)
+  // Keep leaf matches only: ancestors share the same textContent and would
+  // otherwise explode into ambiguous clickable lifts (html/body/…).
+  return matches.filter((el) => !matches.some((other) => other !== el && el.contains(other)))
+}
+
+function pickDeepestSmallest(elements: Element[]): Element {
+  return elements.reduce((best, el) => {
+    const bestDepth = depthOf(best)
+    const depth = depthOf(el)
+    if (depth > bestDepth) return el
+    if (depth < bestDepth) return best
+    const bestArea = areaOf(best)
+    const area = areaOf(el)
+    return area < bestArea ? el : best
+  })
+}
+
+function depthOf(el: Element): number {
+  let depth = 0
+  let node: Element | null = el
+  while (node !== null) {
+    depth += 1
+    node = node.parentElement
+  }
+  return depth
+}
+
+function areaOf(el: Element): number {
+  const rect = el.getBoundingClientRect()
+  return Math.max(0, rect.width) * Math.max(0, rect.height)
+}
+
+/** Walk up at most 3 ancestors looking for a clickable host. */
+function liftClickable(el: Element): Element {
+  let current: Element | null = el
+  for (let i = 0; i < 4 && current !== null; i += 1) {
+    if (isClickableTarget(current, hasPointerCursor)) return current
+    current = current.parentElement
+  }
+  return el
+}
+
+function sameClickableLift(elements: Element[], chosen: Element): boolean {
+  const lift = liftClickable(chosen)
+  return elements.every((el) => liftClickable(el) === lift)
+}
+
+function uniqueElements(elements: Element[]): Element[] {
+  const seen = new Set<Element>()
+  const out: Element[] = []
+  for (const el of elements) {
+    if (seen.has(el)) continue
+    seen.add(el)
+    out.push(el)
+  }
+  return out
+}
+
+function describeTarget(target: ResolvedTarget): string {
+  return target.label
 }
 
 /** Action implementations; each returns a text result. */
@@ -206,6 +451,10 @@ export async function runAction(action: string, args: Record<string, unknown>, c
       return clickAction(args, ctx)
     case 'browser_type':
       return typeAction(args, ctx)
+    case 'browser_focus':
+      return focusAction(args, ctx)
+    case 'browser_upload':
+      return uploadAction(args, ctx)
     case 'browser_press':
       return pressAction(args, ctx)
     case 'browser_scroll':
@@ -225,11 +474,20 @@ export async function runAction(action: string, args: Record<string, unknown>, c
       return reloadAction()
     case 'browser_get_text':
       return getTextAction(args)
+    case 'browser_feishu_markdown':
+      return feishuMarkdownAction(args, ctx)
     case 'browser_wait':
       return waitAction(args, ctx)
+    case 'browser_automation_signals':
+      return automationSignalsAction()
     default:
       throw new ActionError('bad-args', `Unknown action: ${action}`)
   }
+}
+
+/** Read-only heuristic probe for client-visible anti-automation capability. */
+function automationSignalsAction(): ActionResult {
+  return { text: renderAutomationSignals(collectAutomationSignals()) }
 }
 
 function snapshotAction(args: Record<string, unknown>, ctx: ActionContext): ActionResult {
@@ -245,23 +503,21 @@ function snapshotAction(args: Record<string, unknown>, ctx: ActionContext): Acti
   }
   const delta = args.delta === true
   const region = typeof args.region === 'string' && args.region !== '' ? args.region : undefined
-  // A region that matches nothing must not look like an empty page.
-  let regionMiss = false
-  if (region !== undefined) {
-    try {
-      regionMiss = document.querySelector(region) === null
-    } catch {
-      throw new ActionError('bad-args', `region is not a valid CSS selector: ${region}`)
+  try {
+    // 基线在每次快照后都更新：delta 调用才能相对上一次（无论是否 delta）比较。
+    const view = buildSnapshot(ctx.ids, { delta, region, budget: ctx.budget }, lastSnapshot)
+    lastSnapshot = view
+    return { text: renderSnapshot(view, delta) }
+  } catch (error) {
+    if (error instanceof SnapshotRegionError) {
+      const view = buildSnapshot(ctx.ids, { delta, budget: ctx.budget }, lastSnapshot)
+      lastSnapshot = view
+      return { text: `No element matched region selector: ${error.selector}.\n${renderSnapshot(view, delta)}` }
     }
-  }
-  // 基线在每次快照后都更新：delta 调用才能相对上一次（无论是否 delta）比较。
-  const view = buildSnapshot(ctx.ids, { delta, region, budget: ctx.budget }, lastSnapshot)
-  lastSnapshot = view
-  const rendered = renderSnapshot(view, delta)
-  return {
-    text: regionMiss
-      ? `No element matched region selector "${region}"; showing the whole page.\n${rendered}`
-      : rendered,
+    if (error instanceof SnapshotInvalidSelectorError) {
+      throw new ActionError('bad-args', error.message)
+    }
+    throw error
   }
 }
 
@@ -294,76 +550,16 @@ function targetLabel(args: Record<string, unknown>, el: Element): string {
   return `${el.tagName.toLowerCase()} (${selector})`
 }
 
-/**
- * Dispatch the full pointer/mouse sequence at an element's center.
- *
- * Menus and custom controls bind `pointerdown`/`mousedown` rather than only
- * `click`; a bare `el.click()` leaves them inert. Clicking with a synthetic
- * `MouseEvent` still runs the browser's activation behavior for buttons,
- * checkboxes and labels.
- *
- * @param el - target element.
- * @param clicks - 1, 2, or 3 clicks; 2 also emits `dblclick`.
- */
-function dispatchPointerClick(el: Element, clicks: number, button: number, modifiers: readonly string[]): void {
-  const rect = el.getBoundingClientRect()
-  const clientX = rect.left + rect.width / 2
-  const clientY = rect.top + rect.height / 2
-  const base = {
-    bubbles: true, cancelable: true, composed: true, clientX, clientY, button,
-    altKey: modifiers.includes('Alt'), ctrlKey: modifiers.includes('Control'),
-    metaKey: modifiers.includes('Meta'), shiftKey: modifiers.includes('Shift'),
-  }
-  const buttons = button === 0 ? 1 : button === 1 ? 4 : 2
-  for (let count = 1; count <= clicks; count += 1) {
-    if (typeof PointerEvent === 'function') {
-      el.dispatchEvent(new PointerEvent('pointerdown', {
-        ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons,
-      }))
-    }
-    el.dispatchEvent(new MouseEvent('mousedown', { ...base, buttons, detail: count }))
-    if (typeof PointerEvent === 'function') {
-      el.dispatchEvent(new PointerEvent('pointerup', {
-        ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 0,
-      }))
-    }
-    el.dispatchEvent(new MouseEvent('mouseup', { ...base, buttons: 0, detail: count }))
-    if (button === 2) el.dispatchEvent(new MouseEvent('contextmenu', { ...base, buttons: 0, detail: count }))
-    el.dispatchEvent(new MouseEvent(button === 0 ? 'click' : 'auxclick', { ...base, buttons: 0, detail: count }))
-  }
-  if (clicks >= 2 && button === 0) el.dispatchEvent(new MouseEvent('dblclick', { ...base, buttons: 0, detail: 2 }))
-}
-
 async function clickAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
-  const action = args.action
-  if (action !== undefined && action !== 'click' && action !== 'dblclick') {
-    throw new ActionError(
-      'bad-args',
-      'action must be click or dblclick.',
-    )
+  const target = resolveTarget(ctx.ids, args, 'click')
+  const el = target.element
+  const label = describeTarget(target)
+  if (!target.skipScroll) {
+    scrollTargetIntoView(el)
   }
-  const el = resolveActionTarget(args, ctx.ids)
-  const label = targetLabel(args, el)
-  if (el.matches(':disabled') || el.closest('button:disabled') !== null) {
-    throw new ActionError('action-failed', `Element ${label} is disabled.`)
-  }
-  const buttonName = args.button ?? 'left'
-  if (buttonName !== 'left' && buttonName !== 'middle' && buttonName !== 'right') {
-    throw new ActionError('bad-args', 'button must be left, middle, or right.')
-  }
-  const button = buttonName === 'left' ? 0 : buttonName === 'middle' ? 1 : 2
-  const modifiers = args.modifiers ?? []
-  if (!Array.isArray(modifiers) || modifiers.some(value => typeof value !== 'string' || !PRESS_MODIFIERS.has(value))) {
-    throw new ActionError('bad-args', 'modifiers must be a list of Alt, Control, Meta, or Shift.')
-  }
-  const clicks = action === 'dblclick' ? 2 : args.clicks === undefined ? 1 : numberArg(args, 'clicks')
-  if (clicks < 1 || clicks > 3) {
-    throw new ActionError('bad-args', 'clicks must be 1, 2, or 3.')
-  }
-  el.scrollIntoView({ block: 'center', behavior: 'instant' })
-  if (el instanceof HTMLAnchorElement && clicks === 1 && button === 0 && modifiers.length === 0) {
-    const target = el.target.trim().toLowerCase()
-    const sameFrameTarget = target === '' || target === '_self'
+  if (el instanceof HTMLAnchorElement) {
+    const targetAttr = el.target.trim().toLowerCase()
+    const sameFrameTarget = targetAttr === '' || targetAttr === '_self'
     let href: URL | undefined
     try { href = new URL(el.href) } catch { /* let the native click handle unusual links */ }
     const controlledNavigation = sameFrameTarget
@@ -416,15 +612,145 @@ async function clickAction(args: Record<string, unknown>, ctx: ActionContext): P
     setTimeout(() => { el.click() }, 0)
     return { text: `Clicked link ${label}. The link may open outside the controlled frame.` }
   }
-  dispatchPointerClick(el, clicks, button, modifiers)
-  // An untrusted click runs no focus default action; text fields and editors
-  // still expect a click to place the caret, which the next type/press relies on.
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
-    || el instanceof HTMLSelectElement || (el instanceof HTMLElement && el.isContentEditable)) {
-    el.focus()
+  if (el instanceof HTMLButtonElement && el.disabled) {
+    throw new ActionError('action-failed', `Button ${label} is disabled.`)
   }
+  await synthesizePointerClick(el as HTMLElement)
   await waitForPageSettled(ACTION_SETTLE)
   return withPageDelta(`Clicked ${label}.`, ctx)
+}
+
+/**
+ * Dispatch a pointer/mouse sequence that matches a real user press.
+ *
+ * Many design-system pickers open on `pointerdown`/`mousedown`/`focus`, not
+ * on the synthetic `HTMLElement.click()` event alone.
+ */
+async function synthesizePointerClick(target: HTMLElement): Promise<void> {
+  if (getContentPolicy().pointerTrail) {
+    await dispatchPointerTrail(target)
+  }
+  // Omit `view`: jsdom rejects `view: window` on MouseEvent/PointerEvent.
+  const rect = target.getBoundingClientRect()
+  const clientX = rect.left + Math.max(rect.width / 2, 0)
+  const clientY = rect.top + Math.max(rect.height / 2, 0)
+  const downInit: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    button: 0,
+    buttons: 1,
+    clientX,
+    clientY,
+  }
+  dispatchPointer(target, 'pointerdown', downInit)
+  target.dispatchEvent(new MouseEvent('mousedown', downInit))
+  const focusTarget = focusableWithin(target)
+  if (focusTarget !== null) {
+    try {
+      focusTarget.focus({ preventScroll: true })
+    } catch {
+      focusTarget.focus()
+    }
+  }
+  const upInit: MouseEventInit = { ...downInit, buttons: 0 }
+  dispatchPointer(target, 'pointerup', upInit)
+  target.dispatchEvent(new MouseEvent('mouseup', upInit))
+  target.dispatchEvent(new MouseEvent('click', { ...upInit, detail: 1 }))
+}
+
+/** Scroll a target into view using the active content policy. */
+function scrollTargetIntoView(el: Element): void {
+  if (getContentPolicy().minimalScroll) {
+    if (isRoughlyInViewport(el)) return
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+    return
+  }
+  el.scrollIntoView({ block: 'center', behavior: 'instant' })
+}
+
+function isRoughlyInViewport(el: Element): boolean {
+  const rect = el.getBoundingClientRect()
+  const vh = window.innerHeight || document.documentElement.clientHeight || 0
+  const vw = window.innerWidth || document.documentElement.clientWidth || 0
+  return rect.bottom > 0 && rect.right > 0 && rect.top < vh && rect.left < vw
+}
+
+/**
+ * Emit a few pointermove/mousemove frames toward the target center before a
+ * click. Frames are split across animation frames so they are not same-tick.
+ */
+async function dispatchPointerTrail(target: HTMLElement): Promise<void> {
+  const rect = target.getBoundingClientRect()
+  const endX = rect.left + Math.max(rect.width / 2, 0)
+  const endY = rect.top + Math.max(rect.height / 2, 0)
+  const startX = Math.max(0, endX - (24 + pseudoRandomOffset(endX, 32)))
+  const startY = Math.max(0, endY - (16 + pseudoRandomOffset(endY, 24)))
+  const steps = 3
+  for (let i = 1; i <= steps; i += 1) {
+    await nextAnimationFrame()
+    const t = i / steps
+    const clientX = startX + (endX - startX) * t
+    const clientY = startY + (endY - startY) * t
+    const init: MouseEventInit = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clientX,
+      clientY,
+      buttons: 0,
+    }
+    dispatchPointer(target, 'pointermove', init)
+    target.dispatchEvent(new MouseEvent('mousemove', init))
+  }
+}
+
+function pseudoRandomOffset(seed: number, span: number): number {
+  const unit = Math.abs(Math.sin(seed * 12.9898)) % 1
+  return unit * span
+}
+
+function nextAnimationFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => { resolve() })
+      return
+    }
+    setTimeout(resolve, 0)
+  })
+}
+
+function dispatchPointer(target: HTMLElement, type: string, mouseInit: MouseEventInit): void {
+  try {
+    if (typeof PointerEvent === 'function') {
+      target.dispatchEvent(new PointerEvent(type, {
+        ...mouseInit,
+        pointerId: 1,
+        pointerType: 'mouse',
+        isPrimary: true,
+      }))
+      return
+    }
+  } catch {
+    // Fall through to a MouseEvent stand-in.
+  }
+  // Avoid double-firing mousedown/mouseup when PointerEvent is unavailable —
+  // the caller already dispatches those MouseEvents.
+  if (type === 'pointerdown' || type === 'pointerup') return
+  target.dispatchEvent(new MouseEvent(type, mouseInit))
+}
+
+/** Prefer the addressed element, else a nested focusable control (picker input). */
+function focusableWithin(el: HTMLElement): HTMLElement | null {
+  if (el.tabIndex >= 0) return el
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+    return el
+  }
+  if (el.isContentEditable) return el
+  const nested = el.querySelector<HTMLElement>(
+    'input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"], [contenteditable=""]',
+  )
+  return nested ?? el
 }
 
 /**
@@ -478,13 +804,11 @@ function typeIntoContentEditable(el: HTMLElement, text: string, replace: boolean
   const host = editingHost(el) ?? el
   host.focus()
   const selection = host.ownerDocument.getSelection()
-  const selectionInside = selection !== null && selection.rangeCount > 0
-    && host.contains(selection.anchorNode) && host.contains(selection.focusNode)
-  if (selection !== null && (replace || !insert || !selectionInside)) {
+  if (selection !== null) {
     const range = host.ownerDocument.createRange()
     range.selectNodeContents(host)
     // A caret collapsed to the end appends; a full selection is replaced by insertText.
-    if (!replace) range.collapse(false)
+    if (!replace && insert) range.collapse(false)
     selection.removeAllRanges()
     selection.addRange(range)
   }
@@ -496,45 +820,119 @@ function typeIntoContentEditable(el: HTMLElement, text: string, replace: boolean
       // Fall through to the direct-write path below.
     }
   }
+  // Direct writes do not synthesize beforeinput; emit it for controlled editors.
+  dispatchBeforeInput(host, text, replace ? 'insertReplacementText' : 'insertText')
   if (replace) host.textContent = ''
   host.textContent = `${host.textContent ?? ''}${text}`
-  host.dispatchEvent(new Event('input', { bubbles: true }))
+  host.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }))
 }
 
 async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
-  const text = typeof args.text === 'string' ? args.text : ''
+  // Input payload lives in `text`; addressing uses index|selector only.
+  const addressing = { ...args }
+  const text = typeof addressing.text === 'string' ? addressing.text : ''
   if (text === '') throw new ActionError('bad-args', 'text must not be empty.')
-  const mode = args.mode
-  if (mode !== undefined && mode !== 'auto' && mode !== 'insert') {
-    throw new ActionError(
-      'input-unavailable',
-      `type mode "${String(mode)}" needs the trusted input channel, which the browser routes through its debugger.`,
-    )
+  // When addressing by selector, `text` is the value to type — strip it from
+  // the mutual-exclusion check by resolving with a type-mode copy that keeps
+  // selector/index only.
+  const resolveArgs: Record<string, unknown> = { ...addressing }
+  if (typeof resolveArgs.selector === 'string' && resolveArgs.selector !== '') {
+    delete resolveArgs.text
   }
   const replace = args.replace === true
-  const focusedOnly = args.index === undefined && args.selector === undefined
-  const el = focusedOnly ? document.activeElement : resolveActionTarget(args, ctx.ids)
-  if (!(el instanceof Element)) {
-    throw new ActionError('action-failed', 'No element has focus; click the target first or pass index or selector.')
+  const focusedOnly = resolveArgs.index === undefined
+    && (typeof resolveArgs.selector !== 'string' || resolveArgs.selector === '')
+  const active = document.activeElement
+  const target = focusedOnly ? undefined : resolveTarget(ctx.ids, resolveArgs, 'type')
+  const el = focusedOnly
+    ? (active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : undefined)
+    : target?.element
+  if (el === undefined) {
+    throw new ActionError('bad-args', 'Provide exactly one of index or selector to address the element.')
   }
-  const label = focusedOnly ? 'the focused element' : targetLabel(args, el)
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-    if (mode === 'insert' && !replace) {
-      const start = el.selectionStart
-      const end = el.selectionEnd
-      if (start === null || end === null) throw new ActionError('action-failed', 'This input does not expose a text selection.')
-      setNativeValue(el, `${el.value.slice(0, start)}${text}${el.value.slice(end)}`)
-      el.setSelectionRange(start + text.length, start + text.length)
-    } else {
-      setNativeValue(el, replace ? text : `${el.value}${text}`)
+  const label = focusedOnly ? 'the focused element' : describeTarget(target!)
+  if (!focusedOnly && target?.skipScroll !== true) {
+    scrollTargetIntoView(el)
+  }
+  if (isEditable(el)) {
+    typeIntoContentEditable(el, text, replace, true)
+  } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    if (el instanceof HTMLInputElement && el.type === 'file') {
+      throw new ActionError('action-failed', `Element ${label} is a file input; use browser_upload instead of browser_type.`)
     }
-  } else if (isEditable(el)) {
-    typeIntoContentEditable(el, text, replace, mode === 'insert')
+    ;(el as HTMLElement).focus()
+    if (replace) setNativeValue(el, '')
+    setNativeValue(el, `${el.value}${text}`)
+  } else if (el instanceof HTMLSelectElement) {
+    el.focus()
+    el.value = text
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+    el.dispatchEvent(new Event('change', { bubbles: true }))
   } else {
     throw new ActionError('action-failed', `Element ${label} is not editable (${el.tagName.toLowerCase()}).`)
   }
   await waitForPageSettled(TYPE_SETTLE)
   return withPageDelta(`Entered ${text.length} characters into ${label}.`, ctx)
+}
+
+async function focusAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  const target = resolveTarget(ctx.ids, args, 'focus')
+  const el = target.element
+  if (!(el instanceof HTMLElement)) {
+    throw new ActionError('action-failed', `Element ${describeTarget(target)} cannot receive focus.`)
+  }
+  if (!target.skipScroll) scrollTargetIntoView(el)
+  el.focus()
+  await waitForPageSettled(TYPE_SETTLE)
+  return withPageDelta(`Focused ${describeTarget(target)}.`, ctx)
+}
+
+async function uploadAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  const name = typeof args.name === 'string' && args.name !== '' ? args.name : 'upload.bin'
+  const mimeType = typeof args.mimeType === 'string' && args.mimeType !== '' ? args.mimeType : 'application/octet-stream'
+  const dataBase64 = typeof args.dataBase64 === 'string' ? args.dataBase64 : ''
+  if (dataBase64 === '') throw new ActionError('bad-args', 'dataBase64 must not be empty.')
+  const target = resolveTarget(ctx.ids, args, 'upload')
+  const el = target.element
+  if (!(el instanceof HTMLInputElement) || el.type !== 'file') {
+    throw new ActionError('action-failed', `Element ${describeTarget(target)} is not an input[type=file].`)
+  }
+  let bytes: Uint8Array
+  try {
+    const binary = atob(dataBase64)
+    bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0))
+  } catch {
+    throw new ActionError('bad-args', 'dataBase64 is not valid base64.')
+  }
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+  const file = new File([copy], name, { type: mimeType })
+  assignInputFiles(el, file)
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  el.dispatchEvent(new Event('change', { bubbles: true }))
+  await waitForPageSettled(ACTION_SETTLE)
+  return withPageDelta(`Uploaded "${name}" (${bytes.length} bytes) to ${describeTarget(target)}.`, ctx)
+}
+
+/** Assign a FileList onto an input, with a jsdom-friendly fallback. */
+function assignInputFiles(input: HTMLInputElement, file: File): void {
+  if (typeof DataTransfer !== 'undefined') {
+    const transfer = new DataTransfer()
+    transfer.items.add(file)
+    try {
+      input.files = transfer.files
+      if (input.files === transfer.files) return
+    } catch {
+      // Fall through to defineProperty.
+    }
+  }
+  const list = {
+    0: file,
+    length: 1,
+    item: (index: number) => (index === 0 ? file : null),
+    *[Symbol.iterator]() { yield file },
+  } as unknown as FileList
+  Object.defineProperty(input, 'files', { configurable: true, value: list })
 }
 
 /** Wire modifier names accepted by `browser_press`. */
@@ -565,20 +963,16 @@ async function pressAction(args: Record<string, unknown>, ctx: ActionContext): P
     if (el instanceof HTMLElement) el.focus()
   }
   const target = document.activeElement instanceof HTMLElement ? document.activeElement : document.body
-  const init: KeyboardEventInit = {
-    key,
-    bubbles: true,
-    cancelable: true,
-    altKey: modifiers.includes('Alt'),
-    ctrlKey: modifiers.includes('Control'),
-    metaKey: modifiers.includes('Meta'),
-    shiftKey: modifiers.includes('Shift'),
-  }
-  for (let count = 0; count < repeat; count += 1) {
-    if (action !== 'up') target.dispatchEvent(new KeyboardEvent('keydown', init))
-    if (action !== 'down') target.dispatchEvent(new KeyboardEvent('keyup', init))
-  }
-  if (key === 'Enter' && action !== 'up' && target instanceof HTMLInputElement && target.form !== null) {
+  target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  target.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true }))
+  // Never synthesize form submit while a picker/dropdown is open — Enter is often
+  // used to confirm a cell, and a synthetic submit can submit a job/checkout form.
+  if (
+    key === 'Enter'
+    && target instanceof HTMLInputElement
+    && target.form !== null
+    && !documentHasOpenOverlay()
+  ) {
     target.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
   }
   const chord = modifiers.length === 0 ? key : `${modifiers.join('+')}+${key}`
@@ -624,9 +1018,38 @@ async function clipboardPasteAction(args: Record<string, unknown>, ctx: ActionCo
   return withPageDelta(`Pasted ${text.length} characters (${detail}) into ${label}${note}.`, ctx)
 }
 
-async function scrollAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
-  const direction = typeof args.direction === 'string' ? args.direction : ''
-  const amount = typeof args.amount === 'number' ? args.amount : Math.floor(window.innerHeight * 0.8)
+/** Directions `browser_scroll` accepts. */
+type ScrollDirection = 'up' | 'down' | 'top' | 'bottom'
+
+function isScrollDirection(value: unknown): value is ScrollDirection {
+  return value === 'up' || value === 'down' || value === 'top' || value === 'bottom'
+}
+
+/**
+ * Nearest ancestor — the element itself included — that actually scrolls
+ * vertically. Nested app shells (chat transcripts, side panes, modal bodies)
+ * keep their own overflow container, so a `window` scroll never reaches them
+ * and the app never receives the scroll event its lazy loading waits for.
+ */
+function nearestScrollable(el: Element | null): HTMLElement | null {
+  for (let node: Element | null = el; node !== null && node !== document.body; node = node.parentElement) {
+    if (!(node instanceof HTMLElement)) continue
+    const overflowY = getComputedStyle(node).overflowY
+    if (overflowY !== 'auto' && overflowY !== 'scroll' && overflowY !== 'overlay') continue
+    if (node.scrollHeight > node.clientHeight + 1) return node
+  }
+  return null
+}
+
+/** Short, stable container description for the status line. */
+function describeContainer(box: HTMLElement): string {
+  const id = box.id === '' ? '' : `#${box.id}`
+  const role = box.getAttribute('role')
+  return `${box.tagName.toLowerCase()}${id}${role === null ? '' : `[role="${role}"]`}`
+}
+
+/** Scroll the document itself: the only behavior this action had before targeting. */
+function scrollDocument(direction: ScrollDirection, amount: number): void {
   switch (direction) {
     case 'top':
       window.scrollTo({ top: 0, behavior: 'instant' })
@@ -640,11 +1063,71 @@ async function scrollAction(args: Record<string, unknown>, ctx: ActionContext): 
     case 'down':
       window.scrollBy({ top: amount, behavior: 'instant' })
       break
-    default:
-      throw new ActionError('bad-args', `direction must be up, down, top, or bottom; received "${direction}".`)
   }
+}
+
+async function scrollAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  const direction = args.direction
+  if (!isScrollDirection(direction)) {
+    throw new ActionError('bad-args', `direction must be up, down, top, or bottom; received "${String(direction)}".`)
+  }
+  const amount = typeof args.amount === 'number' ? args.amount : Math.floor(window.innerHeight * 0.8)
+  const selector = typeof args.selector === 'string' && args.selector !== '' ? args.selector : undefined
+  const hasIndex = args.index !== undefined
+  if (hasIndex && selector !== undefined) {
+    throw new ActionError('bad-args', 'Provide either index or selector, not both.')
+  }
+
+  // No target: keep the original page-level behavior exactly as it was.
+  if (!hasIndex && selector === undefined) {
+    scrollDocument(direction, amount)
+    await waitForPageSettled(SCROLL_SETTLE)
+    return withPageDelta(`Scrolled ${direction}.`, ctx)
+  }
+
+  const index = hasIndex ? numberArg(args, 'index') : undefined
+  let anchor: Element
+  if (index !== undefined) {
+    anchor = elementOrThrow(ctx.ids, index)
+  } else {
+    let found: Element | null
+    try {
+      found = document.querySelector(selector as string)
+    } catch {
+      throw new ActionError('bad-args', `selector is not a valid CSS selector: ${String(selector)}`)
+    }
+    if (found === null) throw new ActionError('action-failed', `No element matched selector: ${String(selector)}`)
+    anchor = found
+  }
+  const label = index !== undefined ? `element [${index}]` : `selector ${String(selector)}`
+
+  const box = nearestScrollable(anchor)
+  if (box === null) {
+    scrollDocument(direction, amount)
+    await waitForPageSettled(SCROLL_SETTLE)
+    return withPageDelta(
+      `Scrolled ${direction}; ${label} has no scrollable container, so the page scrolled instead.`,
+      ctx,
+    )
+  }
+
+  const before = box.scrollTop
+  if (direction === 'top') box.scrollTop = 0
+  else if (direction === 'bottom') box.scrollTop = box.scrollHeight
+  else box.scrollTop += direction === 'up' ? -amount : amount
+  // Moving scrollTop relocates the container but tells listeners nothing, and a
+  // synthetic wheel event does not scroll by itself. Replay the gesture after
+  // the move so apps that gate lazy loading on `wheel` still fire.
+  const wheelDelta = direction === 'up' || direction === 'top' ? -amount : amount
+  if (typeof WheelEvent === 'function') {
+    box.dispatchEvent(new WheelEvent('wheel', { deltaY: wheelDelta, bubbles: true, cancelable: true }))
+  }
+
   await waitForPageSettled(SCROLL_SETTLE)
-  return withPageDelta(`Scrolled ${direction}.`, ctx)
+  return withPageDelta(
+    `Scrolled ${direction} inside ${describeContainer(box)} (${before} to ${box.scrollTop}).`,
+    ctx,
+  )
 }
 
 async function navigateAction(args: Record<string, unknown>): Promise<ActionResult> {
@@ -702,6 +1185,66 @@ async function getTextAction(args: Record<string, unknown>): Promise<ActionResul
   const text = source !== null ? pageText(source) : selector !== undefined ? `No element matched selector: ${selector}` : pageText()
   const truncated = truncate(text, 8_000)
   return { text: truncated.text + (truncated.truncated > 0 ? `\n(Truncated ${truncated.truncated} characters.)` : '') }
+}
+
+/**
+ * Feishu/Lark cloud-doc Markdown read/write (path C: browser DOM + paste).
+ * action=read converts the visible doc (or current selection) to Markdown;
+ * action=write focuses the editor and pastes Markdown as text/plain.
+ */
+async function feishuMarkdownAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  const action = args.action === 'write' ? 'write' : args.action === 'read' || args.action === undefined ? 'read' : undefined
+  if (action === undefined) {
+    throw new ActionError('bad-args', 'action must be "read" or "write".')
+  }
+  if (!isFeishuDocPage()) {
+    throw new ActionError('action-failed', 'This page is not a Feishu/Lark cloud document (docx/wiki/docs).')
+  }
+  if (action === 'read') {
+    const root = findFeishuDocRoot()
+    if (root === null) {
+      throw new ActionError('action-failed', 'Could not find the Feishu document content root.')
+    }
+    let markdown = ''
+    const useSelection = args.selection === true
+    if (useSelection) {
+      const selection = document.getSelection()
+      if (selection !== null && !selection.isCollapsed && selection.rangeCount > 0) {
+        const range = selection.getRangeAt(0)
+        if (root.contains(range.commonAncestorContainer)) {
+          const wrap = document.createElement('div')
+          wrap.appendChild(range.cloneContents())
+          markdown = feishuDomToMarkdown(wrap)
+          if (markdown === '') markdown = selection.toString().replace(/\u00a0/g, ' ').trim()
+        }
+      }
+      if (markdown === '') {
+        throw new ActionError('action-failed', 'No usable selection inside the Feishu document.')
+      }
+    } else {
+      markdown = feishuDomToMarkdown(root)
+    }
+    if (markdown === '') return { text: '(empty Feishu document)' }
+    const truncated = truncate(markdown, 48_000)
+    return {
+      text: truncated.text + (truncated.truncated > 0 ? `\n(Truncated ${truncated.truncated} characters.)` : ''),
+    }
+  }
+
+  const markdown = typeof args.markdown === 'string' ? args.markdown : ''
+  if (markdown === '') {
+    throw new ActionError('bad-args', 'markdown must not be empty when action is "write".')
+  }
+  const editor = focusFeishuEditor()
+  if (editor === null) {
+    throw new ActionError('action-failed', 'Could not find the Feishu document editor.')
+  }
+  const accepted = dispatchPaste(editor, { text: markdown })
+  await waitForPageSettled(TYPE_SETTLE)
+  const note = accepted
+    ? ''
+    : '; the page did not consume the paste event — try focusing the editor and retrying'
+  return withPageDelta(`Wrote ${markdown.length} characters of Markdown into the Feishu editor${note}.`, ctx)
 }
 
 async function waitAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
