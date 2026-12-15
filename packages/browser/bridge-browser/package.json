@@ -19,7 +19,8 @@
       "inject": [
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-slots",
-        "@deepseek-ai/dsh-client-ui-settings"
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
       ],
       "platform": "web"
     }
@@ -59,6 +60,7 @@
     "@deepseek-ai/dsh-attachment": "0.3.0-rc.1",
     "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
     "@deepseek-ai/dsh-client-locale": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-plugin-manager": "0.3.0-rc.1",
     "@deepseek-ai/dsh-client-ui-settings": "0.3.0-rc.1",
     "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.1",
     "@deepseek-ai/dsh-experimental-worktree": "0.3.0-rc.1",
@@ -78,6 +80,9 @@
       "optional": true
     },
     "@deepseek-ai/dsh-client-locale": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-client-ui-plugin-manager": {
       "optional": true
     },
     "@deepseek-ai/dsh-client-ui-settings": {

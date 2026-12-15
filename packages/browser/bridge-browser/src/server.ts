@@ -98,6 +98,12 @@ export interface BridgeServerDeps {
    * directly instead).
    */
   onCapsChange?: (clientCaps: BridgeCaps | undefined) => void
+  /**
+   * Called when the authenticated extension socket is replaced or dropped,
+   * before its in-flight tool calls are rejected. The MCP gate clears its
+   * lease here so a dead socket cannot keep the browser.
+   */
+  onConnectionLost?: () => void
   /** Seed a followed-page snapshot into a live or deferred Agent session. */
   injectBrowserSnapshot: (sessionId: string, snapshot: string) => void | Promise<void>
   /**
@@ -556,6 +562,7 @@ export class BridgeServer {
     const conn = this.current
     if (conn === null) return
     this.current = null
+    this.deps.onConnectionLost?.()
     clearInterval(conn.ping)
     conn.abort.abort()
     if (conn.ws.readyState === WebSocket.OPEN || conn.ws.readyState === WebSocket.CONNECTING) {
