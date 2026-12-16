@@ -121,6 +121,8 @@ export interface PanelCopy {
     autoResumeSessionHelp: string
     askOnTabSwitch: string
     askOnTabSwitchHelp: string
+    keepBrowserInBackground: string
+    keepBrowserInBackgroundHelp: string
     screenshotEnhancement: string
     screenshotEnhancementHelp: string
     automationSignalsProbe: string
@@ -463,6 +465,8 @@ const EN: PanelCopy = {
     autoResumeSessionHelp: 'Reopen the conversation associated with this tab and page path; other pages start a new conversation',
     askOnTabSwitch: 'Ask when switching tabs',
     askOnTabSwitchHelp: 'Ask whether the assistant should follow you to the new tab. When off, it always stays on its original page.',
+    keepBrowserInBackground: 'Keep browser in background',
+    keepBrowserInBackgroundHelp: 'When the model activates a tab or opens a window, do not bring the browser to the front. Screenshots still need a focused window and will fail instead of stealing focus. On by default.',
     screenshotEnhancement: 'Screenshot enhancement',
     screenshotEnhancementHelp: 'Allow browser_screenshot when text cannot describe the page. Off by default.',
     automationSignalsProbe: 'Automation signals probe',
@@ -807,6 +811,8 @@ const ZH: PanelCopy = {
     autoResumeSessionHelp: '重新打开当前标签页此页面的会话；其他页面会新建会话',
     askOnTabSwitch: '切换标签页时询问',
     askOnTabSwitchHelp: '切换到其他标签页时，询问助手是否跟随。关闭后助手始终留在原页面。',
+    keepBrowserInBackground: '后台操作浏览器',
+    keepBrowserInBackgroundHelp: '模型激活标签页或打开窗口时，不把浏览器拉到前台。截图仍需要窗口聚焦，失败时也不会抢焦点。默认开启。',
     screenshotEnhancement: '截图增强模式',
     screenshotEnhancementHelp: '当文本无法描述页面时允许 browser_screenshot。默认关闭。',
     automationSignalsProbe: '自动化信号探针',

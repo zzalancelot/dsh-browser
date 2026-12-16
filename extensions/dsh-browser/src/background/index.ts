@@ -141,6 +141,13 @@ export interface Settings {
    */
   stealthMode: boolean
   /**
+   * Keep Chrome in the background when the model activates a tab or opens a
+   * window. On by default so ordinary automation does not steal OS focus.
+   * Screenshots still need a focused window and fail instead of bringing one
+   * forward. Manual "return to assistant page" still focuses on purpose.
+   */
+  keepBrowserInBackground: boolean
+  /**
    * Mirror inventory numbers onto `data-dsh-el` attributes. Off by default
    * because the attribute is a durable page fingerprint.
    */
@@ -170,6 +177,7 @@ const SETTINGS_DEFAULTS: Settings = {
   screenshotEnhancement: false,
   automationSignalsProbe: false,
   stealthMode: true,
+  keepBrowserInBackground: true,
   writeObservationAttribute: false,
 }
 
@@ -631,6 +639,7 @@ function normalizeSettings(candidate: Settings): Settings {
     screenshotEnhancement: candidate.screenshotEnhancement === true,
     automationSignalsProbe: candidate.automationSignalsProbe === true,
     stealthMode: candidate.stealthMode !== false,
+    keepBrowserInBackground: candidate.keepBrowserInBackground !== false,
     writeObservationAttribute: candidate.writeObservationAttribute === true,
   }
 }
@@ -1702,6 +1711,7 @@ function routeToolCall(call: ToolCall): void {
         unrestrictedAccess,
         screenshotEnhancement: settings.screenshotEnhancement,
         automationSignalsProbe: settings.automationSignalsProbe,
+        keepBrowserInBackground: settings.keepBrowserInBackground,
         contentPolicy: contentPolicyFromSettings(),
         ...(controlledTabId === undefined ? {} : { controlledTabId }),
         followTab: (tab, options) => followModelSelectedTab(tab, call.sessionId, options),
@@ -1713,6 +1723,8 @@ function routeToolCall(call: ToolCall): void {
   }
   const openCommitted = (name: string, ok: boolean): boolean =>
     ok && (name === 'browser_open_tab' || name === 'browser_open_window')
+  const openTabActive = call.args.active !== false && !settings.keepBrowserInBackground
+  const openWindowFocused = call.args.focused !== false && !settings.keepBrowserInBackground
   void (isTabManagementTool(call.name)
     ? managementDispatch()
     : isDevToolsTool(call.name)
@@ -1727,9 +1739,10 @@ function routeToolCall(call: ToolCall): void {
           budget,
           (prompt) => authorizeToolCall(prompt, controller.signal, target.windowId, call.sessionId, unrestrictedAccess),
           controller.signal,
-          (tab) => bindOpenedTab(tab, call.sessionId, { active: call.args.active !== false }),
+          (tab) => bindOpenedTab(tab, call.sessionId, { active: openTabActive }),
           (tabId) => tabAffinity.allowsTarget(tabId, call.sessionId),
           commitAction,
+          settings.keepBrowserInBackground,
         ))
     : call.name === 'browser_open_window'
     ? resolveOpenTabWindow(call.sessionId).then((target) => 'ok' in target
@@ -1740,9 +1753,10 @@ function routeToolCall(call: ToolCall): void {
           budget,
           (prompt) => authorizeToolCall(prompt, controller.signal, target.windowId, call.sessionId, unrestrictedAccess),
           controller.signal,
-          (tab) => bindOpenedTab(tab, call.sessionId, { active: call.args.focused !== false }),
+          (tab) => bindOpenedTab(tab, call.sessionId, { active: openWindowFocused }),
           (tabId) => tabAffinity.allowsTarget(tabId, call.sessionId),
           commitAction,
+          settings.keepBrowserInBackground,
         ))
     : resolvePageToolTarget(call).then((resolved) => 'ok' in resolved
       ? resolved
@@ -1764,6 +1778,7 @@ function routeToolCall(call: ToolCall): void {
             unrestrictedAccess,
             screenshotEnhancement: settings.screenshotEnhancement,
             automationSignalsProbe: settings.automationSignalsProbe,
+            keepBrowserInBackground: settings.keepBrowserInBackground,
             contentPolicy: contentPolicyFromSettings(),
             input: inputRuntime,
             commitAction,

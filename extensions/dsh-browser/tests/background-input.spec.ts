@@ -123,7 +123,12 @@ function fakeRuntime(harness: Harness, supported = true): InputRuntime {
   }
 }
 
-async function run(call: ToolCall, _harness: Harness, input?: InputRuntime): Promise<ToolAnswer> {
+async function run(
+  call: ToolCall,
+  _harness: Harness,
+  input?: InputRuntime,
+  extras: { keepBrowserInBackground?: boolean } = {},
+): Promise<ToolAnswer> {
   return dispatchToolCall(
     call,
     'auto',
@@ -136,6 +141,7 @@ async function run(call: ToolCall, _harness: Harness, input?: InputRuntime): Pro
       unrestrictedAccess: true,
       followTab: async () => undefined,
       ...(input === undefined ? {} : { input }),
+      ...extras,
     },
   )
 }
@@ -227,10 +233,29 @@ describe('upload and frame-scoped snapshot', () => {
 describe('tab activation', () => {
   it('follows and activates a tab only when asked', async () => {
     const h = stubChrome()
-    const answer = await run({ id: '1', name: 'browser_follow_tab', args: { tabId: 42, activate: true } }, h)
+    const answer = await run(
+      { id: '1', name: 'browser_follow_tab', args: { tabId: 42, activate: true } },
+      h,
+      undefined,
+      { keepBrowserInBackground: false },
+    )
     expect(answer.ok).toBe(true)
     expect(h.chrome.tabs.update).toHaveBeenCalledWith(42, { active: true })
     expect(JSON.stringify(answer.result)).toContain('active')
+  })
+
+  it('keeps the browser in the background when that setting is on', async () => {
+    const h = stubChrome()
+    const answer = await run(
+      { id: '1', name: 'browser_follow_tab', args: { tabId: 42, activate: true } },
+      h,
+      undefined,
+      { keepBrowserInBackground: true },
+    )
+    expect(answer.ok).toBe(true)
+    expect(h.chrome.tabs.update).not.toHaveBeenCalled()
+    expect(h.chrome.windows?.update).not.toHaveBeenCalled()
+    expect(JSON.stringify(answer.result)).toContain('without bringing the browser to the front')
   })
 
   it('does not activate when the flag is omitted', async () => {

@@ -108,6 +108,7 @@ describe('settings groups', () => {
       copy.settings.approvalNotifications,
       copy.settings.autoResumeSession,
       copy.settings.askOnTabSwitch,
+      copy.settings.keepBrowserInBackground,
       copy.settings.stealthMode,
       copy.settings.writeObservationAttribute,
     ])

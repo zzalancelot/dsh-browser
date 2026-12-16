@@ -97,6 +97,18 @@ describe('browser_screenshot dispatch', () => {
     expect(answer.error?.message).toContain('not the active tab')
   })
 
+  it('refuses an unfocused window without telling the model to steal focus when background mode is on', async () => {
+    stubChrome({ active: true }, undefined, { focused: false })
+    const answer = await dispatchToolCall(call(), 'auto', undefined, approve, undefined, undefined, undefined, {
+      unrestrictedAccess: false,
+      screenshotEnhancement: true,
+      keepBrowserInBackground: true,
+    })
+    expect(answer.ok).toBe(false)
+    expect(answer.error?.message).toContain('Keep browser in background is on')
+    expect(answer.error?.message).not.toContain('activate: true')
+  })
+
   it('refuses protected browser pages with a screenshot-specific message', async () => {
     stubChrome({ url: 'chrome://settings/', active: true })
     const answer = await dispatchToolCall(call(), 'auto', undefined, approve, undefined, undefined, undefined, { unrestrictedAccess: false, screenshotEnhancement: true })

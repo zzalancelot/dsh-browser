@@ -277,12 +277,12 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
 
   const openTab = (): ToolDefinition => defineTool({
     name: 'browser_open_tab',
-    description: 'Open an HTTP(S) URL in a new tab and make it the controlled target. Activates the tab by default; set active:false to keep the current visible tab in front.',
+    description: 'Open an HTTP(S) URL in a new tab and make it the controlled target. Activates the tab by default when Keep browser in background is off; set active:false to keep the current visible tab in front.',
     parameters: {
       url: { type: 'string', required: true, description: 'Complete http or https URL.' },
       active: {
         type: 'boolean',
-        description: 'Bring the new tab to the front. Defaults to true; set false to open in the background.',
+        description: 'Bring the new tab to the front when Keep browser in background is off. Defaults to true; set false to open in the background.',
       },
     },
     timeoutMs: options.toolTimeoutMs,
@@ -298,12 +298,12 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
 
   const openWindow = (): ToolDefinition => defineTool({
     name: 'browser_open_window',
-    description: 'Open an HTTP(S) URL in a new window as the controlled target. Prefer browser_open_tab for a same-window tab.',
+    description: 'Open an HTTP(S) URL in a new window as the controlled target. Prefer browser_open_tab for a same-window tab. Keep browser in background forces an unfocused window.',
     parameters: {
       url: { type: 'string', required: true, description: 'Complete http or https URL.' },
       focused: {
         type: 'boolean',
-        description: 'Focus the window (default true).',
+        description: 'Focus the window when Keep browser in background is off (default true).',
       },
     },
     timeoutMs: options.toolTimeoutMs,
@@ -356,10 +356,10 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
 
   const followTab = (): ToolDefinition => defineTool({
     name: 'browser_follow_tab',
-    description: 'Control an open tab by browser_list_tabs tabId. It stays in the background by default; activate=true focuses its window and brings the tab to the front (needed for screenshots and pages that pause when hidden).',
+    description: 'Control an open tab by browser_list_tabs tabId. It stays in the background by default; activate=true focuses its window and brings the tab to the front when Keep browser in background is off (needed for screenshots and pages that pause when hidden).',
     parameters: {
       tabId: { type: 'number', required: true, description: 'Stable tabId returned by browser_list_tabs.' },
-      activate: { type: 'boolean', description: 'Focus the window and activate the tab. Defaults to false.' },
+      activate: { type: 'boolean', description: 'Focus the window and activate the tab when Keep browser in background is off. Defaults to false.' },
     },
     timeoutMs: options.toolTimeoutMs,
     output: TEXT_OUTPUT,
