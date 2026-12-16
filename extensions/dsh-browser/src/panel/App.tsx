@@ -2924,6 +2924,36 @@ export function App(): React.JSX.Element {
           </div>
           <label className="setting-toggle">
             <span className="setting-toggle-copy">
+              <strong>{copy.settings.screenshotEnhancement}</strong>
+              <small>{copy.settings.screenshotEnhancementHelp}</small>
+            </span>
+            <input
+              className="setting-toggle-input"
+              type="checkbox"
+              checked={settings?.screenshotEnhancement ?? false}
+              onChange={(event) => setSettings((current) => current === null
+                ? current
+                : { ...current, screenshotEnhancement: event.target.checked })}
+            />
+            <span className="setting-toggle-control" aria-hidden="true"><span /></span>
+          </label>
+          <label className="setting-toggle">
+            <span className="setting-toggle-copy">
+              <strong>{copy.settings.automationSignalsProbe}</strong>
+              <small>{copy.settings.automationSignalsProbeHelp}</small>
+            </span>
+            <input
+              className="setting-toggle-input"
+              type="checkbox"
+              checked={settings?.automationSignalsProbe ?? false}
+              onChange={(event) => setSettings((current) => current === null
+                ? current
+                : { ...current, automationSignalsProbe: event.target.checked })}
+            />
+            <span className="setting-toggle-control" aria-hidden="true"><span /></span>
+          </label>
+          <label className="setting-toggle">
+            <span className="setting-toggle-copy">
               <strong>{copy.settings.approvalNotifications}</strong>
               <small>{copy.settings.approvalNotificationsHelp}</small>
             </span>
@@ -2964,36 +2994,6 @@ export function App(): React.JSX.Element {
               onChange={(event) => setSettings((current) => current === null
                 ? current
                 : { ...current, askOnTabSwitch: event.target.checked })}
-            />
-            <span className="setting-toggle-control" aria-hidden="true"><span /></span>
-          </label>
-          <label className="setting-toggle">
-            <span className="setting-toggle-copy">
-              <strong>{copy.settings.screenshotEnhancement}</strong>
-              <small>{copy.settings.screenshotEnhancementHelp}</small>
-            </span>
-            <input
-              className="setting-toggle-input"
-              type="checkbox"
-              checked={settings?.screenshotEnhancement ?? false}
-              onChange={(event) => setSettings((current) => current === null
-                ? current
-                : { ...current, screenshotEnhancement: event.target.checked })}
-            />
-            <span className="setting-toggle-control" aria-hidden="true"><span /></span>
-          </label>
-          <label className="setting-toggle">
-            <span className="setting-toggle-copy">
-              <strong>{copy.settings.automationSignalsProbe}</strong>
-              <small>{copy.settings.automationSignalsProbeHelp}</small>
-            </span>
-            <input
-              className="setting-toggle-input"
-              type="checkbox"
-              checked={settings?.automationSignalsProbe ?? false}
-              onChange={(event) => setSettings((current) => current === null
-                ? current
-                : { ...current, automationSignalsProbe: event.target.checked })}
             />
             <span className="setting-toggle-control" aria-hidden="true"><span /></span>
           </label>

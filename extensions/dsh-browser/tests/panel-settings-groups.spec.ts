@@ -99,6 +99,19 @@ describe('settings groups', () => {
     const titleRule = styles.match(/\.settings-group-title\s*\{([^}]*)\}/)?.[1]
     expect(titleRule).toMatch(/(?:^|\n)\s*font-size:\s*calc\(16px \* var\(--ui-scale\)\);/)
 
+    const browser = groups[1]!
+    expect([...browser.querySelectorAll('.setting-toggle-copy strong')].map((node) => node.textContent)).toEqual([
+      copy.settings.unrestrictedBrowserAccess,
+      copy.settings.allowDevTools,
+      copy.settings.screenshotEnhancement,
+      copy.settings.automationSignalsProbe,
+      copy.settings.approvalNotifications,
+      copy.settings.autoResumeSession,
+      copy.settings.askOnTabSwitch,
+      copy.settings.stealthMode,
+      copy.settings.writeObservationAttribute,
+    ])
+
     const connection = groups[0]!
     const bridge = connection.querySelector('input')
     expect(bridge).not.toBeNull()
