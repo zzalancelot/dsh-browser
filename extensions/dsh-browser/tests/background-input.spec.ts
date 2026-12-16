@@ -169,7 +169,7 @@ describe('trusted routing', () => {
     }, h)
     expect(answer.ok).toBe(true)
     expect(h.runs).toHaveLength(0)
-    expect(JSON.stringify(answer.result)).toContain('(synthetic)')
+    expect(JSON.stringify(answer.result)).not.toContain('(synthetic)')
   })
 
   it('uses real keys, including held modifiers, when available', async () => {
@@ -201,6 +201,42 @@ describe('trusted routing', () => {
       args: { key: 'a', trusted: true },
     }, h, fakeRuntime(h, false))
     expect(answer.error?.code).toBe('input-unavailable')
+  })
+
+  it('refuses debugger-only input and keeps degradable input on the page script when the debugger channel is closed', async () => {
+    const h = stubChrome()
+    const closed: InputRuntime = {
+      ...fakeRuntime(h, false),
+      unavailableReason: 'This action is not available.',
+    }
+    const refused = await run({
+      id: '1',
+      name: 'browser_type',
+      args: { text: 'hello', selector: '#target', trusted: true },
+    }, h, closed)
+    expect(refused.error?.code).toBe('input-unavailable')
+    expect(refused.error?.message).toBe('This action is not available.')
+    expect(refused.error?.message).not.toMatch(/developer tools|debugger/i)
+    expect(h.runs).toHaveLength(0)
+
+    const upload = await run({
+      id: '2',
+      name: 'browser_upload',
+      args: { selector: '#file', paths: ['/tmp/a.pdf'] },
+    }, h, closed)
+    expect(upload.error?.code).toBe('input-unavailable')
+    expect(h.runs).toHaveLength(0)
+
+    const fallback = await run({
+      id: '3',
+      name: 'browser_type',
+      args: { text: 'hello', selector: '#target', mode: 'insert' },
+    }, h, closed)
+    expect(fallback.ok).toBe(true)
+    expect(h.runs).toHaveLength(0)
+    expect(h.actions.some((action) => action.name === 'browser_type')).toBe(true)
+    expect(JSON.stringify(fallback.result)).not.toContain('(synthetic)')
+    expect(JSON.stringify(fallback.result)).not.toMatch(/developer tools|debugger/i)
   })
 })
 

@@ -34,6 +34,11 @@ export interface BrowserToolsOptions {
   snapshotMaxChars: number
   /** Upper bound on interactive inventory items per snapshot. */
   maxInteractiveItems: number
+  /**
+   * Offer debugger-backed input: `trusted`, system paste, and file upload.
+   * Absent means the model is not shown those capabilities.
+   */
+  debuggerInput?: boolean
 }
 
 /** Canonical tool result: one text payload. */
@@ -93,7 +98,7 @@ const MODIFIERS_PARAMETER = {
 }
 const TRUSTED_PARAMETER = {
   type: 'boolean' as const,
-  description: 'true forces real browser input (Chrome and Edge, attaches the debugger); false forces the synthetic path; omit to let the browser choose.',
+  description: 'true forces real browser input (Chrome and Edge; attaches the debugger and requires Allow developer tools); false forces the synthetic path; omit to let the browser choose.',
 }
 
 /** The keys the extension accepts as wire action names (tool name == action name). */
@@ -160,6 +165,7 @@ interface Call {
 
 /** The v1 tool set, model-perspective contracts only (no transport vocabulary). */
 function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[] {
+  const debuggerInput = options.debuggerInput === true
   const snapshot = (): ToolDefinition => defineTool({
     name: 'browser_snapshot',
     description: `Read the page and accessible iframes as structured text with numbered action targets. Use query to locate any element (including non-semantic controls and hidden focus proxies) and get its selector. Use frame to read one iframe with the full budget, and delta=true for changes only. ${UNTRUSTED_CONTENT_WARNING}`,
@@ -218,15 +224,21 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
 
   const type = (): ToolDefinition => defineTool({
     name: 'browser_type',
-    description: 'Enter text into a field, a contenteditable editor, or the focused element. Use replace=true to replace the target contents. mode=insert inserts text at the caret; mode=keystrokes emits one key event per character (autocomplete/shortcut-driven fields). For rich HTML or a real clipboard paste, use browser_clipboard instead. Sensitive values are never returned.',
+    description: debuggerInput
+      ? 'Enter text into a field, a contenteditable editor, or the focused element. Use replace=true to replace the target contents. mode=insert inserts text at the caret; mode=keystrokes emits one key event per character (autocomplete/shortcut-driven fields). For rich HTML or a real clipboard paste, use browser_clipboard instead. Sensitive values are never returned.'
+      : 'Enter text into a field, a contenteditable editor, or the focused element. Use replace=true to replace the target contents. For rich HTML, use browser_clipboard instead. Sensitive values are never returned.',
     parameters: {
       index: { type: 'number', description: 'Element index from the browser_snapshot inventory.' },
       selector: { type: 'string', description: 'CSS selector for the target element.' },
       frame: FRAME_PARAMETER,
       text: { type: 'string', required: true, description: 'Text to enter.' },
       replace: { type: 'boolean', description: 'When true, replace the existing value/content instead of appending.' },
-      mode: { type: 'string', enum: ['auto', 'insert', 'keystrokes'], description: 'Input path; defaults to auto (native value for plain fields, caret insertion for editors).' },
-      trusted: TRUSTED_PARAMETER,
+      ...(debuggerInput
+        ? {
+            mode: { type: 'string', enum: ['auto', 'insert', 'keystrokes'], description: 'Input path; defaults to auto (native value for plain fields, caret insertion for editors).' },
+            trusted: TRUSTED_PARAMETER,
+          }
+        : {}),
     },
     timeoutMs: options.toolTimeoutMs,
     output: TEXT_OUTPUT,
@@ -244,7 +256,7 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
       modifiers: MODIFIERS_PARAMETER,
       action: { type: 'string', enum: ['press', 'down', 'up'], description: 'Press once, or hold the key down/up across calls.' },
       repeat: { type: 'number', description: 'Repeat count 1-100.' },
-      trusted: TRUSTED_PARAMETER,
+      ...(debuggerInput ? { trusted: TRUSTED_PARAMETER } : {}),
     },
     timeoutMs: options.toolTimeoutMs,
     output: TEXT_OUTPUT,
@@ -374,7 +386,9 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
 
   const clipboard = (): ToolDefinition => defineTool({
     name: 'browser_clipboard',
-    description: 'Clipboard transfer. write puts text and optional rich HTML on the system clipboard. paste delivers a clipboard payload to the page: method=event dispatches a paste event (works everywhere, no system clipboard), method=system writes the payload and presses the platform paste shortcut (Chrome and Edge). Prefer browser_type for plain text.',
+    description: debuggerInput
+      ? 'Clipboard transfer. write puts text and optional rich HTML on the system clipboard. paste delivers a clipboard payload to the page: method=event dispatches a paste event (works everywhere, no system clipboard), method=system writes the payload and presses the platform paste shortcut (Chrome and Edge). Prefer browser_type for plain text.'
+      : 'Clipboard transfer. write puts text and optional rich HTML on the system clipboard. paste delivers a clipboard payload to the page as a paste event. Prefer browser_type for plain text.',
     parameters: {
       action: { type: 'string', required: true, enum: ['write', 'paste'], description: 'Write the system clipboard or paste into the page.' },
       text: { type: 'string', description: 'Plain-text payload; required for write and for event pastes.' },
@@ -382,7 +396,9 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
       index: { type: 'number', description: 'Paste target index from browser_snapshot.' },
       selector: { type: 'string', description: 'CSS selector of the paste target.' },
       frame: FRAME_PARAMETER,
-      method: { type: 'string', enum: ['event', 'system'], description: 'Paste delivery; defaults to event.' },
+      ...(debuggerInput
+        ? { method: { type: 'string', enum: ['event', 'system'], description: 'Paste delivery; defaults to event.' } }
+        : {}),
     },
     timeoutMs: options.toolTimeoutMs,
     output: TEXT_OUTPUT,
@@ -519,7 +535,7 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
     getText(),
     wait(),
     clipboard(),
-    upload(),
+    ...(debuggerInput ? [upload()] : []),
     feishuMarkdown(),
     focus(),
     openWindow(),

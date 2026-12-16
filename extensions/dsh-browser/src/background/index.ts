@@ -70,6 +70,7 @@ import {
 } from './tools.ts'
 import { browserReadPreamble, readableBrowserTabs } from './browser-pages.ts'
 import { createDebuggerBroker } from './debugger-broker.ts'
+import { InputError } from './input-actions.ts'
 import {
   isApprovalDecision,
   type ApprovalAuthorization,
@@ -417,15 +418,58 @@ const debuggerBroker = createDebuggerBroker({
   onStateChange: () => { broadcastDevToolsState() },
 })
 
+/** Real input attaches `chrome.debugger`, so it follows Allow developer tools. */
+const DEBUGGER_INPUT_DISABLED = 'This action is not available.'
+
+/** Whether trusted input may attach the debugger right now. */
+function debuggerInputAllowed(): boolean {
+  return devToolsCapability && devToolsAllowed()
+}
+
+/**
+ * Drop every debugger attachment this extension still holds.
+ *
+ * A worker restart can leave Chrome attached even though this worker has no
+ * lease, and the banner stays up until those targets are detached.
+ */
+async function releaseDebuggerAttachments(): Promise<void> {
+  await debuggerBroker.detachAll()
+  const api = chrome.debugger
+  if (api === undefined || typeof api.getTargets !== 'function') return
+  let targets: chrome.debugger.TargetInfo[]
+  try {
+    targets = await api.getTargets()
+  } catch {
+    return
+  }
+  await Promise.all(targets.map(async (target) => {
+    if (target.attached !== true || target.tabId === undefined) return
+    try {
+      await api.detach({ tabId: target.tabId })
+    } catch {
+      // Not attached by this extension, or the tab is already gone.
+    }
+  }))
+}
+
 /** Trusted input channel handed to the tool dispatcher. */
 const inputRuntime: InputRuntime = {
-  supported: devToolsCapability,
+  get supported() {
+    return debuggerInputAllowed()
+  },
+  get unavailableReason() {
+    if (debuggerInputAllowed() || !devToolsCapability) return undefined
+    return DEBUGGER_INPUT_DISABLED
+  },
   async run(tabId, operation) {
+    await settingsReady
+    if (!debuggerInputAllowed()) throw new InputError('input-unavailable', DEBUGGER_INPUT_DISABLED)
     const lease = await debuggerBroker.acquire(tabId, 'input')
     try {
+      if (!debuggerInputAllowed()) throw new InputError('input-unavailable', DEBUGGER_INPUT_DISABLED)
       return await operation(lease.session)
     } finally {
-      await lease.release()
+      await lease.release({ immediate: !debuggerInputAllowed() })
     }
   },
 }
@@ -606,6 +650,7 @@ async function persistSettings(next: Partial<Settings>): Promise<void> {
     if (revokesDevTools) {
       cancelDevToolsCalls()
       await devTools.revoke()
+      await releaseDebuggerAttachments()
     } else if (updated.allowDevTools) {
       // The switch offers the tools. Attaching now would enable Runtime on the
       // page before any call, so the debugger waits for the first call.
@@ -652,12 +697,14 @@ watchUiLocalePreference()
 
 /** Settings load is shared by every lazy connection trigger. */
 let settingsLoaded = false
-const settingsReady = loadSettings().then((loaded) => {
+const settingsReady = loadSettings().then(async (loaded) => {
   settings = loaded
   persistentConnectionActive = loaded.persistentConnection
   unrestrictedAccessActive = loaded.unrestrictedBrowserAccess
   tabAffinity.setAlwaysStay(!loaded.askOnTabSwitch)
   settingsLoaded = true
+  // While the switch is off, no earlier attachment may keep the debugging banner.
+  if (!settings.allowDevTools) await releaseDebuggerAttachments()
 })
 
 function armBridgeKeepalive(): void {

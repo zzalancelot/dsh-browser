@@ -274,18 +274,28 @@ async function mountBridge(
   // 异步 disposer：HMR/卸载时先等桥完全关闭（socket/泵/acceptor 静默）再继续。
   ctx.effect(() => () => server.close(), 'bridge-browser: bridge server')
 
-  ctx.effect(() => {
-    const disposers = registerBrowserTools(ctx, gate, {
+  let browserToolDisposers = new Map<string, () => void>()
+  let debuggerInputRegistered = false
+  const registerBaselineTools = (debuggerInput: boolean): void => {
+    for (const dispose of browserToolDisposers.values()) dispose()
+    browserToolDisposers = registerBrowserTools(ctx, gate, {
       toolTimeoutMs: resolved.toolTimeoutMs,
       snapshotMaxChars: resolved.snapshotMaxChars,
       maxInteractiveItems: resolved.maxInteractiveItems,
+      debuggerInput,
     })
+    debuggerInputRegistered = debuggerInput
+  }
+
+  ctx.effect(() => {
+    registerBaselineTools(false)
     const disposeScreenshot = registerScreenshotTool(ctx, gate, {
       toolTimeoutMs: resolved.toolTimeoutMs,
     })
     return () => {
       disposeScreenshot()
-      for (const dispose of disposers.values()) dispose()
+      for (const dispose of browserToolDisposers.values()) dispose()
+      browserToolDisposers = new Map()
     }
   }, 'bridge-browser: browser tools')
 
@@ -297,6 +307,9 @@ async function mountBridge(
   let devToolsDisposers: Map<string, () => void> | undefined
   const syncDevToolsTools = (): void => {
     const supported = server.devToolsSupported()
+    // Debugger-backed input is part of the same allowance. Hide those
+    // parameters and browser_upload until the extension advertises it.
+    if (supported !== debuggerInputRegistered) registerBaselineTools(supported)
     if (supported === (devToolsDisposers !== undefined)) return
     if (!supported) {
       for (const dispose of devToolsDisposers?.values() ?? []) dispose()

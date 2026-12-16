@@ -858,7 +858,7 @@ async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Pr
     typeIntoContentEditable(el, text, replace, true)
   } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     if (el instanceof HTMLInputElement && el.type === 'file') {
-      throw new ActionError('action-failed', `Element ${label} is a file input; use browser_upload instead of browser_type.`)
+      throw new ActionError('action-failed', `Element ${label} is a file input and does not accept typed text.`)
     }
     ;(el as HTMLElement).focus()
     if (replace) setNativeValue(el, '')

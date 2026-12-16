@@ -302,6 +302,7 @@ try {
   const registeredTools = async () => (await (await fetch(probe, { headers })).json())
   // 默认关闭时扩展不声明开发者工具，宿主也不应注册这一组。
   assert.equal((await registeredTools()).includes('browser_console_eval'), false)
+  assert.equal((await registeredTools()).includes('browser_upload'), false)
   results.push('developer tools stay unregistered while the setting is off')
   await page.bringToFront()
   const tabId = await panel.evaluate(async origin => (await chrome.tabs.query({ url: `${origin}/*` }))[0].id, origin)
@@ -310,6 +311,21 @@ try {
   await settings({ unrestrictedBrowserAccess: false })
 
   succeed(await tool('browser_snapshot', {}))
+  // Playwright's own CDP session can make chrome.debugger.getTargets report
+  // attached. The panel status is this extension's debugger lease.
+  const debuggerAttached = () => panel.evaluate(() => {
+    const status = [...messages].reverse().find(message => message.type === 'devtools.status')
+    return status?.attached === true
+  })
+  const refusedWhileOff = await tool('browser_type', { selector: '#text', text: 'Z', trusted: true })
+  assert.doesNotMatch(JSON.stringify(refusedWhileOff), /Allow developer tools|debugger/i)
+  succeed(await tool('browser_type', { selector: '#text', text: 'S' }))
+  assert.equal(await debuggerAttached(), false)
+  results.push('debugger-backed input stays hidden while developer tools are off')
+
+  await settings({ allowDevTools: true })
+  await waitFor(() => panel.evaluate(() => messages.some(message => message.type === 'status' && message.state === 'connected')), 'extension reconnection')
+  await waitFor(async () => (await registeredTools()).includes('browser_upload'), 'debugger input registration')
   for (const sharing of ['off', 'ask']) {
     await settings({ sharePageContent: sharing })
     await page.locator('p').evaluate((element, sharing) => { element.textContent = `PRIVATE_${sharing}` }, sharing)
@@ -324,6 +340,7 @@ try {
   await settings({ allowDevTools: true })
   await waitFor(() => panel.evaluate(() => messages.some(message => message.type === 'status' && message.state === 'connected')), 'extension reconnection')
   await waitFor(async () => (await registeredTools()).includes('browser_console_eval'), 'developer tools registration')
+  await waitFor(async () => (await registeredTools()).includes('browser_upload'), 'debugger input registration')
   succeed(await tool('browser_console_eval', { expression: 'window.executed++' }))
   succeed(await tool('browser_console_eval', { expression: 'window.executed++' }))
   await panel.evaluate(() => panelPort.disconnect())
@@ -336,7 +353,11 @@ try {
 
   await settings({ allowDevTools: false })
   await waitFor(async () => !(await registeredTools()).includes('browser_console_eval'), 'developer tools withdrawal')
-  results.push('turning the setting off withdraws developer tools')
+  await waitFor(async () => !(await registeredTools()).includes('browser_upload'), 'debugger input withdrawal')
+  const refusedAfterOff = await tool('browser_type', { selector: '#text', text: 'Z', trusted: true })
+  assert.doesNotMatch(JSON.stringify(refusedAfterOff), /Allow developer tools|debugger/i)
+  await waitFor(async () => !(await debuggerAttached()), 'debugger detach after the setting turns off')
+  results.push('turning the setting off withdraws developer tools and detaches the debugger')
 
   await settings({ unrestrictedBrowserAccess: true, allowDevTools: true })
   await waitFor(async () => (await registeredTools()).includes('browser_console_eval'), 'developer tools registration')

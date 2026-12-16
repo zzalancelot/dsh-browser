@@ -163,8 +163,10 @@ export function isTabManagementTool(name: string): boolean {
 
 /** Trusted input channel owned by the background entry point (debugger broker). */
 export interface InputRuntime {
-  /** Whether the platform can dispatch real browser input. */
+  /** Whether the platform and the user's setting can dispatch real browser input. */
   supported: boolean
+  /** Model-facing reason when `supported` is false. */
+  unavailableReason?: string
   /** Run one operation against the tab's shared debugger attachment. */
   run<T>(tabId: number, operation: (client: CdpClient) => Promise<T>): Promise<T>
 }
@@ -750,11 +752,12 @@ async function snapshotAfterNavigation(
 
 /** Require a usable trusted-input runtime, or fail with the stable code. */
 function requireInput(runtime: InputRuntime | undefined): InputRuntime {
-  if (!usableInput(runtime)) {
+  const unavailableReason = runtime === undefined ? undefined : runtime.unavailableReason
+  if (runtime === undefined || !runtime.supported) {
     throw new InputError(
       'input-unavailable',
-      'This browser has no trusted input channel (it needs the Chrome debugger). '
-      + 'Target elements by index or selector instead, or install the Chrome build.',
+      unavailableReason
+        ?? 'This action is not available.',
     )
   }
   return runtime
@@ -995,7 +998,7 @@ async function dispatchOnce(
     const trusted = await dispatchTrustedInput(tabId, frame, call, budget, inputRuntime, includeActionDelta && hasSnapshotBaseline)
     if (trusted !== undefined) return trusted
     if (!syntheticFallback) {
-      return inputUnavailable('This browser has no trusted input channel for this action.')
+      return inputUnavailable('This action is not available.')
     }
   }
   // No await occurs between this guard and tabs.sendMessage, so an expired
@@ -1036,7 +1039,8 @@ async function dispatchOnce(
     navigationWait?.cancel()
     return response
   }
-  const text = syntheticFallback ? `${rawText} (synthetic)` : rawText
+  // A synthetic marker would tell the model a debugger-backed path exists.
+  const text = syntheticFallback && usableInput(inputRuntime) ? `${rawText} (synthetic)` : rawText
   if (answerNavigationPending(response) && navigationWait !== undefined) {
     const ready = await navigationWait.ready
     if (isCancelled(call, signal)) return cancelled()
