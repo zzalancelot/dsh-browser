@@ -3,34 +3,46 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 describe('settings connection spacing', () => {
-  it('keeps a settings switch on the title row and lets its help use the full width', () => {
+  it('keeps the detect button off the divider and aligned with its hint', () => {
     const styles = readFileSync(`${process.cwd()}/src/panel/styles.css`, 'utf8')
-    const toggleRule = styles.match(/\.settings label\.setting-toggle\s*\{([^}]*)\}/)?.[1]
-    const copyRule = styles.match(/\.settings label\.setting-toggle > \.setting-toggle-copy\s*\{([^}]*)\}/)?.[1]
-    const helpRule = styles.match(/\.settings label\.setting-toggle \.setting-toggle-copy > small\s*\{([^}]*)\}/)?.[1]
-    const controlRule = styles.match(/\.setting-toggle-control\s*\{([^}]*)\}/)?.[1]
+    const detectionRule = styles.match(/\.bridge-detection\s*\{([^}]*)\}/)?.[1]
+    const actionsRule = styles.match(/\.bridge-detection-actions\s*\{([^}]*)\}/)?.[1]
+    const hintRule = styles.match(/\.bridge-detection-actions small\s*\{([^}]*)\}/)?.[1]
 
-    expect(toggleRule).toBeDefined()
-    expect(toggleRule).toMatch(/(?:^|\n)\s*align-items:\s*start;/)
-    expect(copyRule).toBeDefined()
-    expect(copyRule).toMatch(/(?:^|\n)\s*display:\s*contents;/)
-    expect(helpRule).toBeDefined()
-    expect(helpRule).toMatch(/(?:^|\n)\s*grid-column:\s*1 \/ -1;/)
-    expect(controlRule).toBeDefined()
-    expect(controlRule).toMatch(/(?:^|\n)\s*grid-column:\s*2;/)
-    expect(controlRule).toMatch(/(?:^|\n)\s*grid-row:\s*1;/)
+    expect(detectionRule).toBeDefined()
+    expect(detectionRule).toMatch(/(?:^|\n)\s*padding:\s*13px;/)
+    expect(actionsRule).toBeDefined()
+    expect(actionsRule).toMatch(/(?:^|\n)\s*align-items:\s*center;/)
+    expect(hintRule).toBeDefined()
+    expect(hintRule).toMatch(/(?:^|\n)\s*align-items:\s*center;/)
+    expect(hintRule).toMatch(/(?:^|\n)\s*min-height:\s*32px;/)
   })
 
-  it('insets the reconnect action and stacks its help under the button', () => {
+  it('lets the reconnect button fill its row', () => {
     const styles = readFileSync(`${process.cwd()}/src/panel/styles.css`, 'utf8')
     const reconnectRule = styles.match(/\.settings-reconnect\s*\{([^}]*)\}/)?.[1]
-    const helpRule = styles.match(/\.settings-reconnect small\s*\{([^}]*)\}/)?.[1]
+    const buttonRule = styles.match(/\.settings-reconnect button\s*\{([^}]*)\}/)?.[1]
 
     expect(reconnectRule).toBeDefined()
-    expect(reconnectRule).toMatch(/(?:^|\n)\s*display:\s*grid;/)
-    expect(reconnectRule).toMatch(/(?:^|\n)\s*padding:\s*14px 13px;/)
-    expect(reconnectRule).toMatch(/(?:^|\n)\s*border-bottom:\s*1px solid var\(--line\);/)
-    expect(helpRule).toBeDefined()
-    expect(helpRule).toMatch(/(?:^|\n)\s*width:\s*100%;/)
+    expect(reconnectRule).toMatch(/(?:^|\n)\s*padding:\s*13px;/)
+    expect(buttonRule).toBeDefined()
+    expect(buttonRule).toMatch(/(?:^|\n)\s*width:\s*100%;/)
+  })
+})
+
+describe('settings card alignment', () => {
+  it('lines the font-size and seasonal cards up with the settings panels', () => {
+    const styles = readFileSync(`${process.cwd()}/src/panel/styles.css`, 'utf8')
+    const settingsPanel = styles.match(/\.settings-panel\s*\{([^}]*)\}/)?.[1]
+    const textSize = styles.match(/\.text-size-panel\s*\{([^}]*)\}/)?.[1]
+    const seasonal = styles.match(/\.seasonal-theme-panel\s*\{([^}]*)\}/)?.[1]
+
+    expect(settingsPanel).toMatch(/(?:^|\n)\s*border-radius:\s*16px;/)
+    for (const rule of [textSize, seasonal]) {
+      expect(rule).toBeDefined()
+      expect(rule).toMatch(/(?:^|\n)\s*margin:\s*[^;]*\b0\b[^;]*;/)
+      expect(rule).not.toMatch(/(?:^|\n)\s*margin:[^;]*\b12px\b/)
+      expect(rule).toMatch(/(?:^|\n)\s*border-radius:\s*16px;/)
+    }
   })
 })
