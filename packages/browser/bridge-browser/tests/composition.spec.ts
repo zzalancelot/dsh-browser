@@ -356,6 +356,8 @@ describe('real Loader composition', () => {
     // extension advertises the capability.
     expect(tools.get('browser_devtools_elements')).toBeUndefined()
     expect(tools.get('browser_console_eval')).toBeUndefined()
+    expect(tools.get('browser_upload')).toBeUndefined()
+    expect(JSON.stringify(tools.get('browser_type'))).not.toContain('trusted')
 
     const browserPrompt = (await ctx.systemPrompt.assemble()).sections
       .find((section) => section.name === 'tool:bridge-browser')?.text
@@ -404,6 +406,7 @@ describe('real Loader composition', () => {
     const { ctx, port } = await loadComposition()
     const tools = ctx.get('tools') as ToolRegistry
     expect(tools.get('browser_devtools_elements')).toBeUndefined()
+    expect(tools.get('browser_upload')).toBeUndefined()
 
     const capabilityClient = await connect(port)
     send(capabilityClient.ws, {
@@ -419,6 +422,8 @@ describe('real Loader composition', () => {
     await waitFor(() => tools.get('browser_devtools_elements') !== undefined)
     expect(tools.get('browser_devtools_network')).toBeDefined()
     expect(tools.get('browser_console_eval')).toBeDefined()
+    expect(tools.get('browser_upload')).toBeDefined()
+    expect(JSON.stringify(tools.get('browser_type'))).toContain('trusted')
     // The plugin echoes the negotiated developer-tools capability back.
     await waitFor(() => capabilityClient.frames.some((frame) => frame.t === 'hello.ok'))
     const ack = capabilityClient.frames.find((frame) => frame.t === 'hello.ok')
@@ -428,7 +433,9 @@ describe('real Loader composition', () => {
     const legacyClient = await connectReady(port)
     await waitFor(() => tools.get('browser_devtools_elements') === undefined)
     expect(tools.get('browser_console_eval')).toBeUndefined()
-    // The baseline set is untouched by the retraction.
+    expect(tools.get('browser_upload')).toBeUndefined()
+    expect(JSON.stringify(tools.get('browser_type'))).not.toContain('trusted')
+    // The baseline set stays available after the retraction.
     expect(tools.get('browser_snapshot')).toBeDefined()
 
     capabilityClient.ws.close()

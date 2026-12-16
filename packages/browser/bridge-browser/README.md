@@ -107,7 +107,7 @@ Each `respond` carries a globally unique transport id as well as the host intera
 | `browser_scroll` / `browser_navigate` / `browser_open_tab` / `browser_back` / `browser_forward` / `browser_reload` | Page scrolling and navigation; `frame` selects an iframe for scrolling. |
 | `browser_get_text` / `browser_wait` | Read regions / settle detection. |
 
-Clicks, text entry, and scrolling run in the selected document, including cross-origin iframes. Chrome and Edge use their debugger for native keyboard events, caret insertion, system paste, and file uploads. Screenshots require an active tab in a focused window; `browser_follow_tab { activate: true }` brings the controlled page to the front.
+Clicks, text entry, and scrolling run in the selected document, including cross-origin iframes. Chrome and Edge use their debugger for native keyboard events, caret insertion, system paste, and file uploads, and only while **Allow developer tools** is on. While that switch is off, the model is not offered `trusted`, system paste, or `browser_upload`. Calls that have a page-script equivalent stay on that path. Screenshots require an active tab in a focused window; `browser_follow_tab { activate: true }` brings the controlled page to the front.
 
 ### Developer tools (high privilege)
 
