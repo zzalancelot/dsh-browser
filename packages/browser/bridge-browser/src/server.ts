@@ -332,7 +332,7 @@ export class BridgeServer {
     signal: AbortSignal,
     timeoutMs: number,
   ): Promise<unknown> {
-    const conn = this.current
+    const conn = this.liveConnection()
     if (conn === null) {
       return Promise.reject(new BridgeToolError('bridge-closed', 'no browser extension is connected to the bridge'))
     }

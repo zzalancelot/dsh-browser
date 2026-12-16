@@ -716,8 +716,12 @@ describe('BridgeServer', () => {
   })
 
   it('drops a socket that left OPEN before its close event arrives', async () => {
+    let lost = 0
     const caps: Array<unknown> = []
-    const h = await startBridge({ onCapsChange: (next) => { caps.push(next) } })
+    const h = await startBridge({
+      onConnectionLost: () => { lost += 1 },
+      onCapsChange: (next) => { caps.push(next) },
+    })
     harnesses.push(h)
     const { ws, frames, done } = await connect(h.url)
     send(ws, { t: 'hello', token: TOKEN, caps: CAPS })
@@ -730,6 +734,7 @@ describe('BridgeServer', () => {
     slot.current!.ws._readyState = WebSocket.CLOSING
 
     expect(h.bridge.hasConnection()).toBe(false)
+    expect(lost).toBe(1)
     expect(caps.at(-1)).toBeUndefined()
     expect(() => h.bridge.requestTool('browser_list_tabs', {}, new AbortController().signal))
       .toThrowError(expect.objectContaining({
@@ -738,13 +743,13 @@ describe('BridgeServer', () => {
       }))
 
     // A forced CLOSING state can stall the close handshake. Tear the client down
-    // and confirm the late close does not retract capabilities a second time.
+    // and confirm the late close does not report the loss a second time.
     ws.terminate()
     await Promise.race([
       done,
       new Promise((resolve) => { setTimeout(resolve, 200) }),
     ])
-    expect(caps.filter((item) => item === undefined)).toHaveLength(1)
+    expect(lost).toBe(1)
   })
 
   it('closes sockets on unparseable frames and ignores client-only frames when ready', async () => {
