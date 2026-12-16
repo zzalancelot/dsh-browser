@@ -2458,8 +2458,28 @@ textarea:focus-visible {
 
 .bridge-detection-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 9px;
+  gap: 8px 10px;
+}
+
+.bridge-detection-actions small {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+
+/* The reconnect row sits outside the padded discovery block, so it needs the
+   same inset and a help line that can use the full card width. */
+.settings-reconnect {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 14px 13px;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-reconnect small {
+  width: 100%;
 }
 
 .bridge-detection-actions button {
@@ -2541,29 +2561,31 @@ textarea:focus-visible {
 .settings label.setting-toggle {
   position: relative;
   grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
+  align-items: start;
+  gap: 8px 14px;
   cursor: pointer;
 }
 
+/* Title and switch share the first row. Help drops below both, so a long
+   description can use the full card width instead of running under the switch. */
 .settings label.setting-toggle > .setting-toggle-copy {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 3px;
+  display: contents;
 }
 
 .setting-toggle-copy strong {
+  grid-column: 1;
+  grid-row: 1;
   color: var(--ink);
   font-size: calc(12px * var(--ui-scale));
   font-weight: 680;
   line-height: 1.35;
 }
 
-.settings label.setting-toggle > .setting-toggle-copy > small {
+.settings label.setting-toggle .setting-toggle-copy > small {
+  grid-column: 1 / -1;
   color: var(--faint);
   font-size: calc(9.5px * var(--ui-scale));
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 .settings .setting-toggle-input {
@@ -2579,6 +2601,9 @@ textarea:focus-visible {
 .setting-toggle-control {
   position: relative;
   display: block;
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
   width: 36px;
   height: 21px;
   border: 1px solid #b8c1cf;
