@@ -2833,7 +2833,7 @@ export function App(): React.JSX.Element {
             />
             <span className="setting-toggle-control" aria-hidden="true"><span /></span>
           </label>
-          <div className="bridge-detection-actions">
+          <div className="bridge-detection-actions settings-reconnect">
             <button type="button" className="secondary" onClick={() => {
               void api.updateSettings({}, { reconnect: true }).then(undefined, (cause: unknown) => {
                 setError(cause instanceof Error ? cause.message : String(cause))
