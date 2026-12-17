@@ -75,6 +75,7 @@ const ACTION_DELTA_TOOLS = new Set([
   'browser_scroll',
   'browser_clipboard',
   'browser_feishu_markdown',
+  'browser_feishu_table',
   'browser_wait',
   'browser_fill',
   'browser_hover',
@@ -122,12 +123,14 @@ const STATE_CHANGING_PAGE_TOOLS = new Set([
 /** Whether this call mutates the page document (Feishu write is state-changing; read is not). */
 function isStateChangingPageCall(call: ToolCall): boolean {
   if (call.name === 'browser_feishu_markdown') return call.args.action === 'write'
+  if (call.name === 'browser_feishu_table') return call.args.action !== 'read'
   return STATE_CHANGING_PAGE_TOOLS.has(call.name)
 }
 
 /** Whether this call returns page-authored content that must stay behind the privacy gate. */
 function isPageContentReadCall(call: ToolCall): boolean {
   if (call.name === 'browser_feishu_markdown') return call.args.action !== 'write'
+  if (call.name === 'browser_feishu_table') return call.args.action === 'read'
   return call.name === 'browser_snapshot'
     || call.name === 'browser_get_text'
     || call.name === 'browser_screenshot'
@@ -139,6 +142,7 @@ function isPageContentReadCall(call: ToolCall): boolean {
 /** Whether action-delta snapshot should be requested after this call. */
 function wantsActionDelta(call: ToolCall): boolean {
   if (call.name === 'browser_feishu_markdown') return call.args.action === 'write'
+  if (call.name === 'browser_feishu_table') return call.args.action !== 'read'
   return ACTION_DELTA_TOOLS.has(call.name)
 }
 /** Tools that operate on the browser tab collection rather than one page document. */
@@ -1109,6 +1113,7 @@ async function dispatchOnce(
     call.name === 'browser_get_text'
     || call.name === 'browser_automation_signals'
     || (call.name === 'browser_feishu_markdown' && call.args.action !== 'write')
+    || (call.name === 'browser_feishu_table' && call.args.action === 'read')
   ) {
     return { ok: true, result: { text: wrapUntrustedContent(text, budget.maxChars) } }
   }

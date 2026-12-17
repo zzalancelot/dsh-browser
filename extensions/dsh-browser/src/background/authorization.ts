@@ -175,6 +175,34 @@ export function approvalPromptForCall(
       canTrust: false,
     }
   }
+  if (call.name === 'browser_feishu_table') {
+    if (call.args.action !== 'read') {
+      const frameId = requestedFrame(call.args)
+      const target = frames.find((frame) => frame.frameId === frameId) ?? frames.find((frame) => frame.frameId === 0)
+      const origins = uniqueOrigins(target === undefined ? [] : [target], frames)
+      const action = typeof call.args.action === 'string' ? call.args.action : 'edit'
+      return {
+        kind: 'action',
+        action: call.name,
+        summary: localized(
+          locale,
+          `Change the Feishu table (${action})`,
+          `修改飞书表格（${action}）`,
+        ),
+        origins,
+        canTrust: origins.length === 1,
+      }
+    }
+    if (sharePageContent !== 'ask') return undefined
+    const targetFrames = frames.filter((frame) => frame.frameId === requestedFrame(call.args))
+    return {
+      kind: 'read',
+      action: call.name,
+      summary: localized(locale, 'Read the Feishu table', '读取飞书表格'),
+      origins: uniqueOrigins(targetFrames, frames),
+      canTrust: false,
+    }
+  }
   // A screenshot photographs exactly what the user sees — passwords, private
   // messages, account balances included — so it always prompts, regardless of
   // the page-content sharing preference. Only unrestricted access skips it.

@@ -309,7 +309,7 @@ export const MCP_TOOLS: readonly McpToolSpec[] = [
   },
   {
     name: 'browser_feishu_markdown',
-    description: 'Read or write a Feishu/Lark cloud document as Markdown in the open browser tab.',
+    description: 'Read or write a Feishu/Lark cloud document as Markdown. Write enters edit mode and pastes Markdown so the editor converts headings, lists, and emphasis.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -317,6 +317,26 @@ export const MCP_TOOLS: readonly McpToolSpec[] = [
         action: { type: 'string', enum: ['read', 'write'] },
         markdown: { type: 'string' },
         selection: { type: 'boolean' },
+        frame: FRAME,
+        tabId: { type: 'number' },
+      },
+      required: ['action'],
+    },
+    requiresLease: true,
+  },
+  {
+    name: 'browser_feishu_table',
+    description: 'Read or edit a Feishu/Lark cloud-doc table. set_cell pastes into the cell so the edit saves. insert_row, insert_column, delete_row, and delete_column change the table structure.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['read', 'set_cell', 'insert_row', 'insert_column', 'delete_row', 'delete_column'] },
+        table: { type: 'number', description: '1-based table index. Defaults to the first table.' },
+        row: { type: 'number', description: '1-based row. Required for set_cell and delete_row.' },
+        column: { type: 'number', description: '1-based column. Required for set_cell and delete_column.' },
+        text: { type: 'string', description: 'Cell text for set_cell.' },
+        position: { type: 'string', enum: ['before', 'after'], description: 'Where to insert relative to row or column. Defaults to after.' },
         frame: FRAME,
         tabId: { type: 'number' },
       },

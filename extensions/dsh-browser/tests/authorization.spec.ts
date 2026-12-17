@@ -151,6 +151,21 @@ describe('approvalPromptForCall', () => {
     expect(write?.summary).not.toContain('hello')
   })
 
+  it('treats Feishu table read as a page read and edits as an action', () => {
+    expect(approvalPromptForCall(call('browser_feishu_table', { action: 'read' }), 'ask', FRAMES, 'zh')).toMatchObject({
+      kind: 'read',
+      action: 'browser_feishu_table',
+      summary: '读取飞书表格',
+      canTrust: false,
+    })
+    expect(approvalPromptForCall(call('browser_feishu_table', { action: 'read' }), 'auto', FRAMES, 'zh')).toBeUndefined()
+    expect(approvalPromptForCall(call('browser_feishu_table', { action: 'set_cell' }), 'auto', FRAMES, 'zh')).toMatchObject({
+      kind: 'action',
+      canTrust: true,
+      summary: '修改飞书表格（set_cell）',
+    })
+  })
+
   it('renders approval summaries in English for non-Chinese browsers', () => {
     expect(approvalPromptForCall(call('browser_type', {
       index: 3,

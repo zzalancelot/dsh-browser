@@ -59,6 +59,7 @@ export const PHASE1_TOOL_NAMES = [
   'browser_clipboard',
   'browser_automation_signals',
   'browser_feishu_markdown',
+  'browser_feishu_table',
 ] as const
 
 export type Phase1ToolName = (typeof PHASE1_TOOL_NAMES)[number]

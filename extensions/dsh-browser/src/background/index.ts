@@ -55,6 +55,8 @@ import { discoverInstances, planDiscovery, readBridgeConfig } from './discovery.
 import { frameDocumentKey, listTabFrames } from './frames.ts'
 import { normalizeBrowserCall } from './browser-call.ts'
 import { dispatchPageKey, parsePageKeyRequest } from './page-key.ts'
+import { dispatchPagePaste, parsePagePasteRequest } from './page-paste.ts'
+import { dispatchPagePointer, parsePagePointerRequest } from './page-pointer.ts'
 import {
   dispatchOpenTab,
   dispatchOpenWindow,
@@ -2255,6 +2257,30 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
       return
     }
     void dispatchPageKey(sender.tab.id, sender.frameId ?? 0, request).then(
+      (accepted) => { sendResponse({ ok: true, accepted }) },
+      () => { sendResponse({ ok: false, accepted: false }) },
+    )
+    return true
+  }
+  if (type === 'DSH_PAGE_PASTE') {
+    const request = parsePagePasteRequest(message)
+    if (request === undefined) {
+      sendResponse({ ok: false, accepted: false })
+      return
+    }
+    void dispatchPagePaste(sender.tab.id, sender.frameId ?? 0, request).then(
+      (accepted) => { sendResponse({ ok: true, accepted }) },
+      () => { sendResponse({ ok: false, accepted: false }) },
+    )
+    return true
+  }
+  if (type === 'DSH_PAGE_POINTER') {
+    const request = parsePagePointerRequest(message)
+    if (request === undefined) {
+      sendResponse({ ok: false, accepted: false })
+      return
+    }
+    void dispatchPagePointer(sender.tab.id, sender.frameId ?? 0, request).then(
       (accepted) => { sendResponse({ ok: true, accepted }) },
       () => { sendResponse({ ok: false, accepted: false }) },
     )

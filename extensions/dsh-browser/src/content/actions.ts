@@ -25,13 +25,39 @@ import { findElements, LocatorError, parseLocatorQuery, renderFound } from './fi
 import type { ElementIds } from './ids.ts'
 import { formatElementRef, parseElementRef } from '../shared/element-ref.ts'
 import { dispatchPageVisibleKey } from './page-key.ts'
+import { dispatchPageVisiblePointer } from './page-pointer.ts'
 import {
+  feishuCaretReadyToAppend,
   feishuDomToMarkdown,
+  feishuEditorText,
+  feishuInsideList,
+  feishuWriteLanded,
   findFeishuDocRoot,
+  findFeishuEditMenuItem,
+  findFeishuModeButton,
+  findFeishuWriteTarget,
+  focusedFeishuBlock,
   focusFeishuEditor,
+  focusFeishuWriteTarget,
   isFeishuDocPage,
 } from './feishu-doc.ts'
+import {
+  feishuCellEditor,
+  feishuCellEditorAt,
+  feishuCellText,
+  feishuGridMarkdown,
+  feishuTableBlock,
+  feishuTableCommandPattern,
+  feishuTableGrid,
+  findFeishuTableCommand,
+  findFeishuTables,
+  mutateFeishuGrid,
+  parseFeishuTableRequest,
+  selectFeishuEditable,
+  selectFeishuTable,
+} from './feishu-table.ts'
 import { dispatchPaste } from './paste.ts'
+import { dispatchPageVisiblePaste } from './page-paste.ts'
 import type { SnapshotBudget } from './snapshot.ts'
 import {
   buildSnapshot,
@@ -501,6 +527,8 @@ export async function runAction(action: string, args: Record<string, unknown>, c
       return getTextAction(args)
     case 'browser_feishu_markdown':
       return feishuMarkdownAction(args, ctx)
+    case 'browser_feishu_table':
+      return feishuTableAction(args, ctx)
     case 'browser_wait':
       return waitAction(args, ctx)
     case 'browser_automation_signals':
@@ -652,9 +680,17 @@ async function clickAction(args: Record<string, unknown>, ctx: ActionContext): P
   if (el instanceof HTMLButtonElement && el.disabled) {
     throw new ActionError('action-failed', `Button ${label} is disabled.`)
   }
-  await synthesizePointerClick(el as HTMLElement, args)
-  if (args.doubleClick === true || args.action === 'dblclick' || args.clicks === 2) {
+  const clicks = args.doubleClick === true || args.action === 'dblclick' || args.clicks === 2 ? 2 : 1
+  const pageClicked = el instanceof HTMLElement && await dispatchPageVisiblePointer(el, {
+    button: pointerButton(args.button),
+    clicks,
+    modifiers: clickModifiers(args.modifiers),
+    offsetX: typeof args.offsetX === 'number' ? args.offsetX : undefined,
+    offsetY: typeof args.offsetY === 'number' ? args.offsetY : undefined,
+  })
+  if (!pageClicked) {
     await synthesizePointerClick(el as HTMLElement, args)
+    if (clicks === 2) await synthesizePointerClick(el as HTMLElement, args)
   }
   await waitForPageSettled(ACTION_SETTLE)
   return withPageDelta(`Clicked ${label}.`, ctx)
@@ -676,14 +712,20 @@ async function synthesizePointerClick(target: HTMLElement, args: Record<string, 
   const offsetY = typeof args.offsetY === 'number' ? args.offsetY : Math.max(rect.height / 2, 0)
   const clientX = rect.left + offsetX
   const clientY = rect.top + offsetY
+  const button = pointerButton(args.button)
+  const modifiers = clickModifiers(args.modifiers)
   const downInit: MouseEventInit = {
     bubbles: true,
     cancelable: true,
     composed: true,
-    button: 0,
-    buttons: 1,
+    button,
+    buttons: button === 2 ? 2 : button === 1 ? 4 : 1,
     clientX,
     clientY,
+    altKey: modifiers.includes('Alt'),
+    ctrlKey: modifiers.includes('Control'),
+    metaKey: modifiers.includes('Meta'),
+    shiftKey: modifiers.includes('Shift'),
   }
   dispatchPointer(target, 'pointerdown', downInit)
   target.dispatchEvent(new MouseEvent('mousedown', downInit))
@@ -698,7 +740,22 @@ async function synthesizePointerClick(target: HTMLElement, args: Record<string, 
   const upInit: MouseEventInit = { ...downInit, buttons: 0 }
   dispatchPointer(target, 'pointerup', upInit)
   target.dispatchEvent(new MouseEvent('mouseup', upInit))
-  target.dispatchEvent(new MouseEvent('click', { ...upInit, detail: 1 }))
+  if (button === 2) {
+    target.dispatchEvent(new MouseEvent('contextmenu', { ...upInit, button: 2, detail: 1 }))
+  } else {
+    target.dispatchEvent(new MouseEvent('click', { ...upInit, detail: 1 }))
+  }
+}
+
+function pointerButton(value: unknown): number {
+  if (value === 'right' || value === 2) return 2
+  if (value === 'middle' || value === 1) return 1
+  return 0
+}
+
+function clickModifiers(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => item === 'Alt' || item === 'Control' || item === 'Meta' || item === 'Shift')
 }
 
 /** Scroll a target into view using the active content policy. */
@@ -904,7 +961,12 @@ async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Pr
   if (!focusedOnly && target?.skipScroll !== true) {
     scrollTargetIntoView(el)
   }
-  if (isEditable(el)) {
+  if (isFeishuDocPage() && feishuCellEditor(el) !== null) {
+    await ensureFeishuEditable()
+    const cell = feishuCellEditor(el)
+    if (cell === null) throw new ActionError('action-failed', `Element ${label} is not a Feishu table cell.`)
+    await writeFeishuCell(cell, text, replace)
+  } else if (isEditable(el)) {
     typeIntoContentEditable(el, text, replace, true)
   } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
     if (el instanceof HTMLInputElement && el.type === 'file') {
@@ -1269,8 +1331,9 @@ async function getTextAction(args: Record<string, unknown>): Promise<ActionResul
 
 /**
  * Feishu/Lark cloud-doc Markdown read/write (path C: browser DOM + paste).
- * action=read converts the visible doc (or current selection) to Markdown;
- * action=write focuses the editor and pastes Markdown as text/plain.
+ * action=read converts the visible doc (or current selection) to Markdown.
+ * action=write enters edit mode, places the caret in the body, and pastes
+ * Markdown so the editor can turn it into document structure.
  */
 async function feishuMarkdownAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
   const action = args.action === 'write' ? 'write' : args.action === 'read' || args.action === undefined ? 'read' : undefined
@@ -1315,16 +1378,260 @@ async function feishuMarkdownAction(args: Record<string, unknown>, ctx: ActionCo
   if (markdown === '') {
     throw new ActionError('bad-args', 'markdown must not be empty when action is "write".')
   }
-  const editor = focusFeishuEditor()
+  await ensureFeishuEditable()
+  const editor = await openFeishuAppendCaret()
   if (editor === null) {
     throw new ActionError('action-failed', 'Could not find the Feishu document editor.')
   }
-  const accepted = dispatchPaste(editor, { text: markdown })
-  await waitForPageSettled(TYPE_SETTLE)
-  const note = accepted
-    ? ''
-    : '; the page did not consume the paste event — try focusing the editor and retrying'
-  return withPageDelta(`Wrote ${markdown.length} characters of Markdown into the Feishu editor${note}.`, ctx)
+  const before = feishuEditorText()
+  const accepted = await dispatchPageVisiblePaste(editor, markdown)
+  await waitForPageSettled(ACTION_SETTLE)
+  const after = feishuEditorText()
+  if (!feishuWriteLanded(before, after, markdown)) {
+    const reason = accepted
+      ? 'the editor accepted the paste but the Markdown did not appear in the document'
+      : 'the page did not consume the paste event and the document did not change'
+    throw new ActionError('action-failed', `Feishu Markdown write failed: ${reason}.`)
+  }
+  return withPageDelta(`Wrote ${markdown.length} characters of Markdown into the Feishu document.`, ctx)
+}
+
+/**
+ * Place the caret in a new paragraph after the document body.
+ * A filled block, or a caret inside a list, gets Enter until the caret is in
+ * an empty paragraph outside the list. Feishu then converts the pasted Markdown
+ * into top-level blocks instead of nesting them in the previous item.
+ */
+async function openFeishuAppendCaret(): Promise<HTMLElement | null> {
+  let editor = focusFeishuWriteTarget() ?? focusFeishuEditor()
+  if (editor === null) return null
+  if (feishuCaretReadyToAppend()) return editor
+  for (let step = 0; step < 6; step++) {
+    const current = focusedFeishuBlock() ?? editor
+    await dispatchPageVisibleKey(current, 'Enter')
+    await waitForPageSettled(ACTION_SETTLE)
+    const slot = findFeishuWriteTarget()
+    if (slot !== null) editor = placeCaretAgain(slot)
+    if (feishuCaretReadyToAppend()) return focusedFeishuBlock() ?? editor
+    if (!feishuInsideList(focusedFeishuBlock() ?? editor) && step > 0) break
+  }
+  return focusFeishuWriteTarget() ?? editor
+}
+
+function placeCaretAgain(slot: HTMLElement): HTMLElement {
+  slot.focus()
+  return focusFeishuWriteTarget() ?? slot
+}
+
+async function feishuTableAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  if (!isFeishuDocPage()) {
+    throw new ActionError('action-failed', 'This page is not a Feishu/Lark cloud document (docx/wiki/docs).')
+  }
+  let request
+  try {
+    request = parseFeishuTableRequest(args)
+  } catch (error) {
+    throw new ActionError('bad-args', error instanceof Error ? error.message : 'Invalid table request.')
+  }
+  const table = findFeishuTables()[request.table - 1]
+  if (table === undefined) {
+    throw new ActionError('action-failed', `No Feishu table ${request.table} is visible in the document.`)
+  }
+  const before = feishuTableGrid(table)
+  if (request.action === 'read') {
+    return { text: feishuGridMarkdown(before) || '(empty Feishu table)' }
+  }
+  await ensureFeishuEditable()
+  if (request.action === 'set_cell') {
+    if (request.text === '') throw new ActionError('bad-args', 'text must not be empty when setting a cell.')
+    const editor = feishuCellEditorAt(table, request.row, request.column)
+    if (editor === null) {
+      throw new ActionError('bad-args', `Cell r${request.row}c${request.column} is outside the table.`)
+    }
+    await writeFeishuCell(editor, request.text, true)
+    const after = feishuTableGrid(findFeishuTables()[request.table - 1] ?? table)
+    return withPageDelta(
+      `Set Feishu table cell r${request.row}c${request.column} to ${request.text}.\n${feishuGridMarkdown(after)}`,
+      ctx,
+    )
+  }
+  let next: string[][]
+  try {
+    next = mutateFeishuGrid(before, request)
+  } catch (error) {
+    throw new ActionError('bad-args', error instanceof Error ? error.message : 'Invalid table edit.')
+  }
+  const tablesBefore = findFeishuTables().length
+  if (await applyNativeFeishuTableCommand(table, request, next, tablesBefore)) {
+    const updated = findFeishuTables()[request.table - 1]
+    const after = updated === undefined ? [] : feishuTableGrid(updated)
+    return withPageDelta(`Updated the Feishu table with ${request.action}.\n${feishuGridMarkdown(after)}`, ctx)
+  }
+  const markdown = feishuGridMarkdown(next)
+  const live = findFeishuTables()[request.table - 1] ?? table
+  selectFeishuTable(live)
+  await tablePageHop(dispatchPageVisiblePaste(feishuTableBlock(live), markdown), false)
+  await waitForPageSettled(ACTION_SETTLE)
+  const tables = findFeishuTables()
+  const updated = tables[request.table - 1]
+  const after = updated === undefined ? [] : feishuTableGrid(updated)
+  if (tables.length !== tablesBefore || !sameGridShape(after, next)) {
+    throw new ActionError(
+      'action-failed',
+      `Feishu table ${request.action} did not land. The table is still ${after.length}x${after[0]?.length ?? 0}.`,
+    )
+  }
+  return withPageDelta(`Updated the Feishu table with ${request.action}.\n${feishuGridMarkdown(after)}`, ctx)
+}
+
+async function applyNativeFeishuTableCommand(
+  table: HTMLTableElement,
+  request: ReturnType<typeof parseFeishuTableRequest>,
+  next: string[][],
+  tablesBefore: number,
+): Promise<boolean> {
+  const pattern = feishuTableCommandPattern(request)
+  if (pattern === null) return false
+  const row = request.row > 0 ? request.row : 1
+  const column = request.column > 0 ? request.column : 1
+  const cell = table.rows[row - 1]?.cells[column - 1]
+  if (cell instanceof HTMLElement) {
+    scrollTargetIntoView(cell)
+    // Feishu table chrome listens in the page world. An isolated hover does not reveal it.
+    await clickFeishuTableControl(cell)
+    await waitForPageSettled(ACTION_SETTLE)
+  }
+  let command = findFeishuTableCommand(pattern)
+  if (command === null && (request.action === 'delete_row' || request.action === 'delete_column') && cell instanceof HTMLElement) {
+    await clickFeishuTableControl(cell, { button: 'right' })
+    await waitForPageSettled(ACTION_SETTLE)
+    command = findFeishuTableCommand(pattern)
+  }
+  if (command === null) return false
+  await clickFeishuTableControl(command)
+  await waitForPageSettled(ACTION_SETTLE)
+  const tables = findFeishuTables()
+  const updated = tables[request.table - 1]
+  const after = updated === undefined ? [] : feishuTableGrid(updated)
+  return tables.length === tablesBefore && sameGridShape(after, next)
+}
+
+const TABLE_PAGE_HOP_MS = 6_000
+
+/** Stop waiting when a page-world hop does not answer, so a table edit can still report. */
+async function tablePageHop<T>(work: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), TABLE_PAGE_HOP_MS)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+async function clickFeishuControl(target: HTMLElement, args: Record<string, unknown> = {}): Promise<void> {
+  const clicked = await dispatchPageVisiblePointer(target, {
+    button: pointerButton(args.button),
+  })
+  if (!clicked) await synthesizePointerClick(target, args)
+}
+
+/** Table chrome clicks stop waiting when the page-world hop does not answer. */
+async function clickFeishuTableControl(target: HTMLElement, args: Record<string, unknown> = {}): Promise<void> {
+  const clicked = await tablePageHop(dispatchPageVisiblePointer(target, {
+    button: pointerButton(args.button),
+  }), false)
+  if (!clicked) await synthesizePointerClick(target, args)
+}
+
+async function hoverElement(el: HTMLElement): Promise<void> {
+  const rect = el.getBoundingClientRect()
+  const init: MouseEventInit = {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    clientX: rect.left + Math.max(rect.width / 2, 0),
+    clientY: rect.top + Math.max(rect.height / 2, 0),
+  }
+  dispatchPointer(el, 'pointerover', init)
+  el.dispatchEvent(new MouseEvent('mouseover', init))
+  dispatchPointer(el, 'pointermove', init)
+  el.dispatchEvent(new MouseEvent('mousemove', init))
+  await waitForPageSettled(ACTION_SETTLE)
+}
+
+async function writeFeishuCell(editor: HTMLElement, text: string, replace: boolean): Promise<void> {
+  await pasteFeishuCell(editor, text, replace)
+  if (replace && feishuCellText(editor) !== text) {
+    await pasteFeishuCell(editor, text, true)
+  }
+  const shown = feishuCellText(editor)
+  const kept = replace ? shown === text : shown.includes(text)
+  if (!kept) {
+    throw new ActionError('action-failed', `Feishu table cell did not keep ${text}.`)
+  }
+}
+
+async function pasteFeishuCell(editor: HTMLElement, text: string, replace: boolean): Promise<void> {
+  selectFeishuEditable(editor)
+  if (replace) {
+    await dispatchPageVisibleKey(editor, 'a', { modifiers: ['Meta'] })
+    selectFeishuEditable(editor)
+  } else {
+    const selection = editor.ownerDocument.getSelection()
+    selection?.collapseToEnd()
+  }
+  await dispatchPageVisiblePaste(editor, text)
+  await waitForPageSettled(ACTION_SETTLE)
+}
+
+function sameGridShape(actual: string[][], expected: string[][]): boolean {
+  if (actual.length !== expected.length) return false
+  return actual.every((row, index) => row.length === (expected[index]?.length ?? -1))
+}
+
+/** Open Feishu's mode menu and choose editable document when the doc is read-only. */
+async function ensureFeishuEditable(): Promise<void> {
+  const openItem = findFeishuEditMenuItem()
+  if (openItem !== null) {
+    await clickFeishuControl(openItem)
+    await waitForEditMenuToClose()
+    return
+  }
+  const mode = findFeishuModeButton()
+  if (mode === null) return
+  await clickFeishuControl(mode)
+  const appeared = await waitForEditMenu()
+  if (!appeared) return
+  const item = findFeishuEditMenuItem()
+  if (item === null) return
+  await clickFeishuControl(item)
+  await waitForEditMenuToClose()
+}
+
+async function waitForEditMenu(): Promise<boolean> {
+  const started = Date.now()
+  while (Date.now() - started < 1_200) {
+    if (findFeishuEditMenuItem() !== null) return true
+    await sleep(40)
+  }
+  return findFeishuEditMenuItem() !== null
+}
+
+async function waitForEditMenuToClose(): Promise<void> {
+  const started = Date.now()
+  while (Date.now() - started < 1_500) {
+    if (findFeishuEditMenuItem() === null) {
+      await waitForPageSettled(ACTION_SETTLE)
+      return
+    }
+    await sleep(40)
+  }
+  await waitForPageSettled(ACTION_SETTLE)
 }
 
 async function waitAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {

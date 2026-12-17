@@ -70,6 +70,23 @@ describe('pointer-sequence click for design-system pickers', () => {
     expect(document.activeElement).toBe(hidden)
   })
 
+  it('sends a context menu for a right click and does not fire a left click', async () => {
+    document.body.innerHTML = `<button id="cell">单元格</button>`
+    const cell = document.getElementById('cell')!
+    layout(cell)
+    const seen: string[] = []
+    cell.addEventListener('contextmenu', (event) => {
+      seen.push(`contextmenu:${event.button}`)
+    })
+    cell.addEventListener('click', () => { seen.push('click') })
+    const ids = new ElementIds()
+    const view = buildSnapshot(ids, { budget: BUDGET }, null)
+    const item = view.items.find((entry) => entry.name === '单元格')!
+    expect(item).toBeDefined()
+    await runAction('browser_click', { index: item!.index, button: 'right' }, { ids, budget: BUDGET })
+    expect(seen).toEqual(['contextmenu:2'])
+  })
+
   it('still activates onClick-only add buttons', async () => {
     document.body.innerHTML = `<div id="add" style="cursor:pointer" aria-label="添加">添加</div>`
     layout(document.getElementById('add')!)

@@ -6,6 +6,8 @@ import { buildSnapshot, renderSnapshot, type SnapshotBudget } from '../src/conte
 import { formatElementRef, parseElementRef } from '../src/shared/element-ref.ts'
 import { normalizeBrowserCall } from '../src/background/browser-call.ts'
 import { parsePageKeyRequest } from '../src/background/page-key.ts'
+import { parsePagePointerRequest } from '../src/background/page-pointer.ts'
+import { dispatchPageWorldPointer } from '../src/content/page-pointer.ts'
 import { dispatchPageWorldKey } from '../src/shared/keyboard.ts'
 
 const BUDGET: SnapshotBudget = { maxItems: 20, maxForms: 10, maxHiddenForms: 10, maxChars: 8_000 }
@@ -126,5 +128,23 @@ describe('BrowserUse loop', () => {
       keyup: true,
     })).toMatchObject({ token: 'abc123', keyCode: 13 })
     expect(parsePageKeyRequest({ type: 'DSH_PAGE_KEY', token: '', key: 'Enter', code: 'Enter', keyCode: 13 })).toBeUndefined()
+  })
+
+  it('dispatches a page-world right click as a context menu', () => {
+    document.body.innerHTML = '<div id="cell" data-dsh-pointer="abc123">cell</div>'
+    const cell = document.getElementById('cell')!
+    const seen: string[] = []
+    cell.addEventListener('contextmenu', (event) => { seen.push(`contextmenu:${event.button}`) })
+    cell.addEventListener('click', () => { seen.push('click') })
+    expect(dispatchPageWorldPointer('abc123', 2, 1, false, false, false, false, Number.NaN, Number.NaN)).toBe(true)
+    expect(seen).toEqual(['contextmenu:2'])
+    expect(parsePagePointerRequest({
+      type: 'DSH_PAGE_POINTER',
+      token: 'abc123',
+      button: 2,
+      clicks: 1,
+      modifiers: [],
+    })).toMatchObject({ token: 'abc123', button: 2, clicks: 1 })
+    expect(parsePagePointerRequest({ type: 'DSH_PAGE_POINTER', token: '', button: 2, clicks: 1 })).toBeUndefined()
   })
 })

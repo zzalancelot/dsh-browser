@@ -126,6 +126,7 @@ export const BROWSER_TOOL_NAMES = [
   'browser_clipboard',
   'browser_upload',
   'browser_feishu_markdown',
+  'browser_feishu_table',
   'browser_automation_signals',
 ] as const
 
@@ -445,7 +446,7 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
 
   const feishuMarkdown = (): ToolDefinition => defineTool({
     name: 'browser_feishu_markdown',
-    description: `Feishu/Lark cloud doc Markdown: action=read converts the open tab DOM (or selection); action=write pastes Markdown into the editor. ${UNTRUSTED_CONTENT_WARNING}`,
+    description: `Feishu/Lark cloud doc Markdown: action=read converts the open tab DOM (or selection); action=write enters edit mode and pastes Markdown so the editor converts it. ${UNTRUSTED_CONTENT_WARNING}`,
     parameters: {
       action: { type: 'string', required: true, enum: ['read', 'write'], description: 'Read Markdown or paste into the editor.' },
       markdown: { type: 'string', description: 'Markdown to paste; required for write.' },
@@ -456,6 +457,29 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
     timeoutMs: options.toolTimeoutMs,
     output: TEXT_OUTPUT,
     execute: (args, exec) => call(exec, 'browser_feishu_markdown', args as Record<string, unknown>),
+  })
+
+  const feishuTable = (): ToolDefinition => defineTool({
+    name: 'browser_feishu_table',
+    description: `Feishu/Lark table: read the grid, set a cell, or insert and delete rows and columns. ${UNTRUSTED_CONTENT_WARNING}`,
+    parameters: {
+      action: {
+        type: 'string',
+        required: true,
+        enum: ['read', 'set_cell', 'insert_row', 'insert_column', 'delete_row', 'delete_column'],
+        description: 'Read the table or change a cell, row, or column.',
+      },
+      table: { type: 'number', description: '1-based table index. Defaults to 1.' },
+      row: { type: 'number', description: '1-based row.' },
+      column: { type: 'number', description: '1-based column.' },
+      text: { type: 'string', description: 'Cell text for set_cell.' },
+      position: { type: 'string', enum: ['before', 'after'], description: 'Insert before or after the given row or column. Defaults to after.' },
+      frame: FRAME_PARAMETER,
+      tabId: { type: 'number', description: 'Optional tabId from browser_list_tabs.' },
+    },
+    timeoutMs: options.toolTimeoutMs,
+    output: TEXT_OUTPUT,
+    execute: (args, exec) => call(exec, 'browser_feishu_table', args as Record<string, unknown>),
   })
 
   const wait = (): ToolDefinition => defineTool({
@@ -571,6 +595,7 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
     clipboard(),
     ...(debuggerInput ? [upload()] : []),
     feishuMarkdown(),
+    feishuTable(),
     focus(),
     openWindow(),
     automationSignals(),
