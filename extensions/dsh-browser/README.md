@@ -4,23 +4,22 @@ English | [中文](README.zh.md)
 
 The **browser-operation end** of dsh: the model reads and operates the browser page you have open — extract content, click elements, fill forms, scroll, and navigate, all in the real page with your login state preserved. The side panel is the conversation entry.
 
-Browser pages are rendered as structured text with a numbered interactive-element inventory. `browser_screenshot` can also capture the controlled viewport after approval. When the DSH host advertises image support, the side panel accepts PNG, JPEG, WebP, and GIF attachments and renders their durable history references.
+On this experimental branch, browser pages are an accessibility snapshot with stable refs. `browser_take_screenshot` can capture the controlled viewport after approval, and it does not replace snapshot refs. When the DSH host advertises image support, the side panel accepts PNG, JPEG, WebP, and GIF attachments and renders their durable history references.
 
 ## What the model can do
 
 | Capability | Action | Notes |
 |---|---|---|
-| Read page | `browser_snapshot` | Title/URL/main text/numbered inventory/form fields (sensitive values masked); `delta: true` returns only changes, `frame` reads one iframe, `query` locates any element and returns its selector |
-| Capture viewport | `browser_screenshot` | Captures visible pixels without masking; requires screenshot approval unless unrestricted control is enabled |
-| Click | `browser_click` | Click or double-click by index or selector; supports mouse buttons and modifiers |
-| Text | `browser_type` | Type text; `replace` clears first; `mode` chooses insertion or per-character keys |
-| Keys | `browser_press` | Keys and chords, including held modifiers across calls |
-| Scroll | `browser_scroll` | Scroll the page or selected iframe up, down, to the top, or to the bottom |
+| Read page | `browser_snapshot` | Accessibility tree with refs. Shape it with `interactive`, `compact`, `maxDepth`, `selector`, and `includeDiff` |
+| Capture viewport | `browser_take_screenshot` | Observation only. Requires screenshot approval unless unrestricted control is enabled |
+| Click | `browser_click` | Click a snapshot `ref`; `selector` is the fallback |
+| Text | `browser_type` / `browser_fill` | Type or fill by `ref` |
+| Keys | `browser_press_key` | Keys and chords |
+| Hover / select / drag | `browser_hover` / `browser_select_option` / `browser_drag` | Operate a snapshot ref |
+| Scroll | `browser_scroll` | Scroll the page or scroll a `ref` into view |
 | Clipboard / files | `browser_clipboard` / `browser_upload` | Write or paste text and rich HTML; attach local files to a file input |
-| Navigate | `browser_navigate` / `browser_open_tab` / `browser_back` / `browser_forward` / `browser_reload` | Navigation inside the controlled tab, or open a URL in a new tab and follow it |
-| List tabs | `browser_list_tabs` | List accessible tabs with stable IDs, titles, URLs, and active/controlled state |
-| Follow tab | `browser_follow_tab` | Bind later browser tools to a listed tab; stays in the background unless `activate: true` |
-| Close tab | `browser_close_tab` | Close a listed tab |
+| Navigate | `browser_navigate` / `browser_navigate_back` / `browser_forward` / `browser_reload` | Navigation inside the controlled tab |
+| Tabs | `browser_tabs` | `list`, `new`, `select`, or `close` using `tabId` from a previous list |
 | Read region | `browser_get_text` | Lazy-loaded content / partial text |
 | Wait | `browser_wait` | Page load and render-settle detection |
 | Inspect elements / CSS | `browser_devtools_elements` / `browser_devtools_set_element_style` / `browser_devtools_set_element_attribute` | High privilege: computed styles, box model, matched rules, live CSS and attribute edits for debugging |

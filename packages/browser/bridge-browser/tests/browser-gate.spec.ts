@@ -244,7 +244,7 @@ describe('BrowserGate', () => {
     const held = browser.acquire(CURSOR, 'cursor')
     expect(held.ok).toBe(true)
     if (!held.ok) return
-    const result = await browser.call(held.lease.leaseId, 'browser_list_tabs', {}, new AbortController().signal, 1000)
+    const result = await browser.call(held.lease.leaseId, 'browser_tabs', { action: 'list' }, new AbortController().signal, 1000)
     expect(result.ok).toBe(false)
     if (result.ok) return
     expect(result.code).toBe('bridge-closed')

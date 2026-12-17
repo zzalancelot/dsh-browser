@@ -37,7 +37,7 @@ export function createBrowserSnapshotMessage(snapshot: string, preamble = FOLLOW
   const lead = preamble.trim() === '' ? FOLLOW_SNAPSHOT_PREAMBLE : preamble.trim()
   const text = [
     lead,
-    'The following is an already completed browser_snapshot of the current page. Use its stable indices directly for the next request; do not take an immediate duplicate snapshot unless required context is missing.',
+    'The following is an already completed browser_snapshot of the current page. Use its stable refs directly for the next request; do not take an immediate duplicate snapshot unless required context is missing.',
     snapshot,
   ].join('\n\n')
   return createUserMessage({

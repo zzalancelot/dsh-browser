@@ -23,6 +23,8 @@ import {
 } from './extract.ts'
 import { findElements, LocatorError, parseLocatorQuery, renderFound } from './find.ts'
 import type { ElementIds } from './ids.ts'
+import { formatElementRef, parseElementRef } from '../shared/element-ref.ts'
+import { dispatchPageVisibleKey } from './page-key.ts'
 import {
   feishuDomToMarkdown,
   findFeishuDocRoot,
@@ -148,10 +150,15 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => { setTimeout(resolve, ms) })
 }
 
+function localRefId(value: unknown): number | undefined {
+  const parsed = parseElementRef(value)
+  return parsed?.id
+}
+
 function elementOrThrow(ids: ElementIds, index: number): Element {
   const el = ids.elementByIndex(index)
   if (el === undefined) {
-    throw new ActionError('action-failed', `Element [${index}] does not exist; the page may have changed. Call browser_snapshot again to get current indices.`)
+    throw new ActionError('action-failed', `Ref ${formatElementRef(index)} is stale or unknown. Call browser_snapshot again.`)
   }
   return el
 }
@@ -172,15 +179,16 @@ export class ActionError extends Error {
  * CSS selector. Exactly one form is allowed; both and neither are caller bugs.
  */
 export function resolveActionTarget(args: Record<string, unknown>, ids: ElementIds): Element {
-  const hasIndex = args.index !== undefined
+  const refId = localRefId(args.ref)
+  const hasIndex = args.index !== undefined || refId !== undefined
   const selector = typeof args.selector === 'string' && args.selector !== '' ? args.selector : undefined
   if (hasIndex && selector !== undefined) {
-    throw new ActionError('bad-args', 'Provide either index or selector, not both.')
+    throw new ActionError('bad-args', 'Provide either ref or selector, not both.')
   }
   if (!hasIndex && selector === undefined) {
-    throw new ActionError('bad-args', 'Provide index or selector.')
+    throw new ActionError('bad-args', 'Provide ref or selector.')
   }
-  if (hasIndex) return elementOrThrow(ids, numberArg(args, 'index'))
+  if (hasIndex) return elementOrThrow(ids, refId ?? numberArg(args, 'index'))
   let found: Element | null
   try {
     found = document.querySelector(selector as string)
@@ -240,7 +248,8 @@ function resolveTarget(
   args: Record<string, unknown>,
   mode: 'click' | 'type' | 'focus' | 'upload',
 ): ResolvedTarget {
-  const hasIndex = args.index !== undefined
+  const refId = localRefId(args.ref)
+  const hasIndex = args.index !== undefined || refId !== undefined
   const hasSelector = typeof args.selector === 'string' && args.selector !== ''
   // For type/upload, `text` is the payload / unused; only click uses text targeting.
   const hasTextTarget = mode === 'click' && typeof args.text === 'string' && args.text !== ''
@@ -249,20 +258,20 @@ function resolveTarget(
     throw new ActionError(
       'bad-args',
       mode === 'click'
-        ? 'Provide exactly one of index, selector, or text to address the element.'
-        : 'Provide exactly one of index or selector to address the element.',
+        ? 'Provide exactly one of ref, selector, or text to address the element.'
+        : 'Provide exactly one of ref or selector to address the element.',
     )
   }
   if (modes > 1) {
-    throw new ActionError('bad-args', 'index, selector, and text addressing are mutually exclusive; provide only one.')
+    throw new ActionError('bad-args', 'ref, selector, and text addressing are mutually exclusive; provide only one.')
   }
 
   if (hasIndex) {
-    const index = numberArg(args, 'index')
+    const index = refId ?? numberArg(args, 'index')
     const el = elementOrThrow(ids, index)
     return {
       element: el,
-      label: `[${index}]`,
+      label: formatElementRef(index),
       skipScroll: !isVisible(el),
     }
   }
@@ -440,6 +449,8 @@ export interface ActionContext {
   budget: SnapshotBudget
   /** Enabled only when the background may share page content without another approval. */
   includePageDelta?: boolean
+  /** Chrome frame id used when rendering snapshot refs. */
+  frameId?: number
 }
 
 /** Run one named action with its args. */
@@ -453,6 +464,20 @@ export async function runAction(action: string, args: Record<string, unknown>, c
       return typeAction(args, ctx)
     case 'browser_focus':
       return focusAction(args, ctx)
+    case 'browser_fill':
+      return typeAction({ ...args, clear: true, replace: true }, ctx)
+    case 'browser_hover':
+      return hoverAction(args, ctx)
+    case 'browser_select_option':
+      return selectOptionAction(args, ctx)
+    case 'browser_highlight':
+      return highlightAction(args, ctx)
+    case 'browser_get_bounding_box':
+      return boundingBoxAction(args, ctx)
+    case 'browser_drag':
+      return dragAction(args, ctx)
+    case 'browser_press_key':
+      return pressAction(args, ctx)
     case 'browser_upload':
       return uploadAction(args, ctx)
     case 'browser_press':
@@ -501,16 +526,27 @@ function snapshotAction(args: Record<string, unknown>, ctx: ActionContext): Acti
       throw error instanceof Error ? error : new ActionError('action-failed', String(error))
     }
   }
-  const delta = args.delta === true
-  const region = typeof args.region === 'string' && args.region !== '' ? args.region : undefined
+  const delta = args.delta === true || args.includeDiff === true
+  const region = typeof args.region === 'string' && args.region !== ''
+    ? args.region
+    : typeof args.selector === 'string' && args.selector !== '' ? args.selector : undefined
+  const snapshotOptions = {
+    delta,
+    region,
+    budget: ctx.budget,
+    interactive: args.interactive === true,
+    compact: args.compact === true,
+    frameId: ctx.frameId ?? 0,
+    ...typeof args.maxDepth === 'number' ? { maxDepth: args.maxDepth } : {},
+  }
   try {
     // 基线在每次快照后都更新：delta 调用才能相对上一次（无论是否 delta）比较。
-    const view = buildSnapshot(ctx.ids, { delta, region, budget: ctx.budget }, lastSnapshot)
+    const view = buildSnapshot(ctx.ids, snapshotOptions, lastSnapshot)
     lastSnapshot = view
     return { text: renderSnapshot(view, delta) }
   } catch (error) {
     if (error instanceof SnapshotRegionError) {
-      const view = buildSnapshot(ctx.ids, { delta, budget: ctx.budget }, lastSnapshot)
+      const view = buildSnapshot(ctx.ids, { ...snapshotOptions, region: undefined }, lastSnapshot)
       lastSnapshot = view
       return { text: `No element matched region selector: ${error.selector}.\n${renderSnapshot(view, delta)}` }
     }
@@ -532,7 +568,7 @@ function resetDeltaState(): void {
 /** Attach the settled page change while retaining the full view as the next delta baseline. */
 function withPageDelta(text: string, ctx: ActionContext): ActionResult {
   if (ctx.includePageDelta !== true || lastSnapshot === null) return { text }
-  const view = buildSnapshot(ctx.ids, { delta: true, budget: ctx.budget }, lastSnapshot)
+  const view = buildSnapshot(ctx.ids, { delta: true, budget: ctx.budget, frameId: ctx.frameId ?? 0 }, lastSnapshot)
   lastSnapshot = view
   return {
     text,
@@ -544,8 +580,9 @@ function withPageDelta(text: string, ctx: ActionContext): ActionResult {
 function targetLabel(args: Record<string, unknown>, el: Element): string {
   // Selector- and focus-targeted calls have no index at all; reading through
   // `numberArg` here used to throw before the action even ran.
+  if (typeof args.ref === 'string' && args.ref !== '') return args.ref
   const index = args.index
-  if (typeof index === 'number' && Number.isInteger(index) && index >= 0) return `[${index}]`
+  if (typeof index === 'number' && Number.isInteger(index) && index >= 0) return formatElementRef(index)
   const selector = typeof args.selector === 'string' ? args.selector : ''
   return `${el.tagName.toLowerCase()} (${selector})`
 }
@@ -615,7 +652,10 @@ async function clickAction(args: Record<string, unknown>, ctx: ActionContext): P
   if (el instanceof HTMLButtonElement && el.disabled) {
     throw new ActionError('action-failed', `Button ${label} is disabled.`)
   }
-  await synthesizePointerClick(el as HTMLElement)
+  await synthesizePointerClick(el as HTMLElement, args)
+  if (args.doubleClick === true || args.action === 'dblclick' || args.clicks === 2) {
+    await synthesizePointerClick(el as HTMLElement, args)
+  }
   await waitForPageSettled(ACTION_SETTLE)
   return withPageDelta(`Clicked ${label}.`, ctx)
 }
@@ -626,14 +666,16 @@ async function clickAction(args: Record<string, unknown>, ctx: ActionContext): P
  * Many design-system pickers open on `pointerdown`/`mousedown`/`focus`, not
  * on the synthetic `HTMLElement.click()` event alone.
  */
-async function synthesizePointerClick(target: HTMLElement): Promise<void> {
+async function synthesizePointerClick(target: HTMLElement, args: Record<string, unknown> = {}): Promise<void> {
   if (getContentPolicy().pointerTrail) {
     await dispatchPointerTrail(target)
   }
   // Omit `view`: jsdom rejects `view: window` on MouseEvent/PointerEvent.
   const rect = target.getBoundingClientRect()
-  const clientX = rect.left + Math.max(rect.width / 2, 0)
-  const clientY = rect.top + Math.max(rect.height / 2, 0)
+  const offsetX = typeof args.offsetX === 'number' ? args.offsetX : Math.max(rect.width / 2, 0)
+  const offsetY = typeof args.offsetY === 'number' ? args.offsetY : Math.max(rect.height / 2, 0)
+  const clientX = rect.left + offsetX
+  const clientY = rect.top + offsetY
   const downInit: MouseEventInit = {
     bubbles: true,
     cancelable: true,
@@ -712,11 +754,16 @@ function pseudoRandomOffset(seed: number, span: number): number {
 
 function nextAnimationFrame(): Promise<void> {
   return new Promise((resolve) => {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => { resolve() })
-      return
+    let settled = false
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      resolve()
     }
-    setTimeout(resolve, 0)
+    // Background tabs pause requestAnimationFrame. A short timer keeps a
+    // stealth click from hanging until the caller aborts the tool.
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(finish)
+    setTimeout(finish, 32)
   })
 }
 
@@ -831,7 +878,9 @@ async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Pr
   // Input payload lives in `text`; addressing uses index|selector only.
   const addressing = { ...args }
   const text = typeof addressing.text === 'string' ? addressing.text : ''
-  if (text === '') throw new ActionError('bad-args', 'text must not be empty.')
+  if (text === '' && args.clear !== true && args.replace !== true) {
+    throw new ActionError('bad-args', 'text must not be empty.')
+  }
   // When addressing by selector, `text` is the value to type — strip it from
   // the mutual-exclusion check by resolving with a type-mode copy that keeps
   // selector/index only.
@@ -839,8 +888,9 @@ async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Pr
   if (typeof resolveArgs.selector === 'string' && resolveArgs.selector !== '') {
     delete resolveArgs.text
   }
-  const replace = args.replace === true
+  const replace = args.replace === true || args.clear === true
   const focusedOnly = resolveArgs.index === undefined
+    && localRefId(resolveArgs.ref) === undefined
     && (typeof resolveArgs.selector !== 'string' || resolveArgs.selector === '')
   const active = document.activeElement
   const target = focusedOnly ? undefined : resolveTarget(ctx.ids, resolveArgs, 'type')
@@ -848,7 +898,7 @@ async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Pr
     ? (active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : undefined)
     : target?.element
   if (el === undefined) {
-    throw new ActionError('bad-args', 'Provide exactly one of index or selector to address the element.')
+    throw new ActionError('bad-args', 'Provide exactly one of ref or selector to address the element.')
   }
   const label = focusedOnly ? 'the focused element' : describeTarget(target!)
   if (!focusedOnly && target?.skipScroll !== true) {
@@ -862,7 +912,11 @@ async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Pr
     }
     ;(el as HTMLElement).focus()
     if (replace) setNativeValue(el, '')
-    setNativeValue(el, `${el.value}${text}`)
+    if (args.slowly === true || args.mode === 'keystrokes') {
+      for (const char of text) setNativeValue(el, `${el.value}${char}`)
+    } else {
+      setNativeValue(el, `${el.value}${text}`)
+    }
   } else if (el instanceof HTMLSelectElement) {
     el.focus()
     el.value = text
@@ -870,6 +924,14 @@ async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Pr
     el.dispatchEvent(new Event('change', { bubbles: true }))
   } else {
     throw new ActionError('action-failed', `Element ${label} is not editable (${el.tagName.toLowerCase()}).`)
+  }
+  if (args.submit === true && el instanceof HTMLElement) {
+    // Page-world Enter carries keyCode 13. Isolated-world expandos are invisible
+    // to page handlers, so React and classic TodoMVC would ignore the key.
+    await dispatchPageVisibleKey(el, 'Enter')
+    if (el instanceof HTMLInputElement && el.form !== null && !documentHasOpenOverlay()) {
+      el.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    }
   }
   await waitForPageSettled(TYPE_SETTLE)
   return withPageDelta(`Entered ${text.length} characters into ${label}.`, ctx)
@@ -958,22 +1020,27 @@ async function pressAction(args: Record<string, unknown>, ctx: ActionContext): P
       modifiers.push(value)
     }
   }
-  if (args.index !== undefined || args.selector !== undefined) {
+  if (args.index !== undefined || args.ref !== undefined || args.selector !== undefined) {
     const el = resolveActionTarget(args, ctx.ids)
     if (el instanceof HTMLElement) el.focus()
   }
   const target = document.activeElement instanceof HTMLElement ? document.activeElement : document.body
-  target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
-  target.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true }))
-  // Never synthesize form submit while a picker/dropdown is open — Enter is often
-  // used to confirm a cell, and a synthetic submit can submit a job/checkout form.
-  if (
-    key === 'Enter'
-    && target instanceof HTMLInputElement
-    && target.form !== null
-    && !documentHasOpenOverlay()
-  ) {
-    target.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  const keydown = action !== 'up'
+  const keyup = action !== 'down'
+  for (let i = 0; i < repeat; i += 1) {
+    const accepted = await dispatchPageVisibleKey(target, key, { modifiers, keydown, keyup })
+    // Never synthesize form submit while a picker/dropdown is open — Enter is often
+    // used to confirm a cell, and a synthetic submit can submit a job/checkout form.
+    if (
+      accepted
+      && keydown
+      && (key === 'Enter' || key.toLowerCase() === 'return')
+      && target instanceof HTMLInputElement
+      && target.form !== null
+      && !documentHasOpenOverlay()
+    ) {
+      target.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    }
   }
   const chord = modifiers.length === 0 ? key : `${modifiers.join('+')}+${key}`
   await waitForPageSettled(ACTION_SETTLE)
@@ -991,7 +1058,7 @@ async function clipboardPasteAction(args: Record<string, unknown>, ctx: ActionCo
   const text = typeof args.text === 'string' ? args.text : ''
   if (text === '') throw new ActionError('bad-args', 'text must not be empty when pasting.')
   const html = typeof args.html === 'string' && args.html !== '' ? args.html : undefined
-  const focusedOnly = args.index === undefined && args.selector === undefined
+  const focusedOnly = args.index === undefined && args.ref === undefined && args.selector === undefined
   const el = focusedOnly ? document.activeElement : resolveActionTarget(args, ctx.ids)
   if (!(el instanceof Element)) {
     throw new ActionError('action-failed', 'No element has focus; click the paste target first or pass index or selector.')
@@ -1067,15 +1134,28 @@ function scrollDocument(direction: ScrollDirection, amount: number): void {
 }
 
 async function scrollAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
-  const direction = args.direction
+  const selector = typeof args.selector === 'string' && args.selector !== '' ? args.selector : undefined
+  const hasIndex = args.index !== undefined || localRefId(args.ref) !== undefined
+  if (args.scrollIntoView === true && (hasIndex || selector !== undefined)) {
+    const anchor = hasIndex
+      ? elementOrThrow(ctx.ids, localRefId(args.ref) ?? numberArg(args, 'index'))
+      : document.querySelector(selector as string)
+    if (anchor === null) throw new ActionError('no-match', `No element matched selector: ${String(selector)}`)
+    anchor.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
+    await waitForPageSettled(SCROLL_SETTLE)
+    return withPageDelta(`Scrolled ${typeof args.ref === 'string' ? args.ref : 'the target'} into view.`, ctx)
+  }
+  let direction = args.direction
+  if (!isScrollDirection(direction) && typeof args.deltaY === 'number') {
+    direction = args.deltaY < 0 ? 'up' : 'down'
+    args = { ...args, amount: Math.abs(args.deltaY) }
+  }
   if (!isScrollDirection(direction)) {
     throw new ActionError('bad-args', `direction must be up, down, top, or bottom; received "${String(direction)}".`)
   }
   const amount = typeof args.amount === 'number' ? args.amount : Math.floor(window.innerHeight * 0.8)
-  const selector = typeof args.selector === 'string' && args.selector !== '' ? args.selector : undefined
-  const hasIndex = args.index !== undefined
   if (hasIndex && selector !== undefined) {
-    throw new ActionError('bad-args', 'Provide either index or selector, not both.')
+    throw new ActionError('bad-args', 'Provide either ref or selector, not both.')
   }
 
   // No target: keep the original page-level behavior exactly as it was.
@@ -1085,7 +1165,7 @@ async function scrollAction(args: Record<string, unknown>, ctx: ActionContext): 
     return withPageDelta(`Scrolled ${direction}.`, ctx)
   }
 
-  const index = hasIndex ? numberArg(args, 'index') : undefined
+  const index = hasIndex ? (localRefId(args.ref) ?? numberArg(args, 'index')) : undefined
   let anchor: Element
   if (index !== undefined) {
     anchor = elementOrThrow(ctx.ids, index)
@@ -1099,7 +1179,7 @@ async function scrollAction(args: Record<string, unknown>, ctx: ActionContext): 
     if (found === null) throw new ActionError('action-failed', `No element matched selector: ${String(selector)}`)
     anchor = found
   }
-  const label = index !== undefined ? `element [${index}]` : `selector ${String(selector)}`
+  const label = index !== undefined ? formatElementRef(index) : `selector ${String(selector)}`
 
   const box = nearestScrollable(anchor)
   if (box === null) {
@@ -1252,6 +1332,120 @@ async function waitAction(args: Record<string, unknown>, ctx: ActionContext): Pr
   await waitForPageSettled(EXPLICIT_WAIT_SETTLE)
   if (ms > 0) await sleep(ms)
   return withPageDelta(`The page is stable${ms > 0 ? ` after an additional ${ms}ms wait` : ''}.`, ctx)
+}
+
+async function hoverAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  const target = resolveTarget(ctx.ids, args, 'focus')
+  const el = target.element
+  if (!(el instanceof HTMLElement)) throw new ActionError('action-failed', `${describeTarget(target)} cannot be hovered.`)
+  if (!target.skipScroll) scrollTargetIntoView(el)
+  const rect = el.getBoundingClientRect()
+  const clientX = rect.left + (typeof args.x === 'number' ? args.x : Math.max(rect.width / 2, 0))
+  const clientY = rect.top + (typeof args.y === 'number' ? args.y : Math.max(rect.height / 2, 0))
+  const init: MouseEventInit = { bubbles: true, cancelable: true, composed: true, clientX, clientY }
+  dispatchPointer(el, 'pointerover', init)
+  el.dispatchEvent(new MouseEvent('mouseover', init))
+  dispatchPointer(el, 'pointerenter', { ...init, bubbles: false })
+  el.dispatchEvent(new MouseEvent('mouseenter', { ...init, bubbles: false }))
+  dispatchPointer(el, 'pointermove', init)
+  el.dispatchEvent(new MouseEvent('mousemove', init))
+  await waitForPageSettled(ACTION_SETTLE)
+  return withPageDelta(`Hovered ${describeTarget(target)}.`, ctx)
+}
+
+async function selectOptionAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  const target = resolveTarget(ctx.ids, args, 'focus')
+  const el = target.element
+  if (!(el instanceof HTMLSelectElement)) {
+    throw new ActionError('action-failed', `${describeTarget(target)} is not a select element.`)
+  }
+  const values = Array.isArray(args.values)
+    ? args.values.filter((value): value is string => typeof value === 'string')
+    : typeof args.values === 'string' ? [args.values] : []
+  if (values.length === 0) throw new ActionError('bad-args', 'values must list at least one option value or label.')
+  const wanted = new Set(values)
+  let matched = 0
+  for (const option of el.options) {
+    const hit = wanted.has(option.value) || wanted.has(option.text)
+    option.selected = hit
+    if (hit) matched += 1
+  }
+  if (matched === 0) throw new ActionError('no-match', `No option matched ${values.join(', ')}.`)
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  el.dispatchEvent(new Event('change', { bubbles: true }))
+  await waitForPageSettled(ACTION_SETTLE)
+  return withPageDelta(`Selected ${matched} option(s) on ${describeTarget(target)}.`, ctx)
+}
+
+const HIGHLIGHT_ID = 'dsh-browser-highlight'
+
+async function highlightAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  const target = resolveTarget(ctx.ids, args, 'focus')
+  document.getElementById(HIGHLIGHT_ID)?.remove()
+  const el = target.element
+  const rect = el.getBoundingClientRect()
+  const box = document.createElement('div')
+  box.id = HIGHLIGHT_ID
+  box.setAttribute('aria-hidden', 'true')
+  Object.assign(box.style, {
+    position: 'fixed',
+    left: `${rect.left}px`,
+    top: `${rect.top}px`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+    outline: '2px solid #f59e0b',
+    background: 'rgba(245, 158, 11, 0.15)',
+    pointerEvents: 'none',
+    zIndex: '2147483646',
+  })
+  document.documentElement.appendChild(box)
+  const duration = typeof args.durationMs === 'number' ? args.durationMs : 1_500
+  window.setTimeout(() => { box.remove() }, Math.max(0, duration))
+  return { text: `Highlighted ${describeTarget(target)}.` }
+}
+
+async function boundingBoxAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  const target = resolveTarget(ctx.ids, args, 'focus')
+  const rect = target.element.getBoundingClientRect()
+  return {
+    text: JSON.stringify({
+      ref: describeTarget(target),
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+    }),
+  }
+}
+
+async function dragAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  const start = resolveTarget(ctx.ids, { ref: args.startRef, selector: args.startSelector }, 'focus')
+  const endArgs = args.endRef !== undefined || args.endSelector !== undefined
+    ? { ref: args.endRef, selector: args.endSelector }
+    : { ref: args.targetRef, selector: args.selector }
+  const end = resolveTarget(ctx.ids, endArgs, 'focus')
+  if (!(start.element instanceof HTMLElement) || !(end.element instanceof HTMLElement)) {
+    throw new ActionError('action-failed', 'Drag needs two page elements.')
+  }
+  scrollTargetIntoView(start.element)
+  const from = start.element.getBoundingClientRect()
+  const to = end.element.getBoundingClientRect()
+  const startInit: MouseEventInit = {
+    bubbles: true, cancelable: true, composed: true, button: 0, buttons: 1,
+    clientX: from.left + from.width / 2, clientY: from.top + from.height / 2,
+  }
+  const endInit: MouseEventInit = {
+    ...startInit, buttons: 0,
+    clientX: to.left + to.width / 2, clientY: to.top + to.height / 2,
+  }
+  dispatchPointer(start.element, 'pointerdown', startInit)
+  start.element.dispatchEvent(new MouseEvent('mousedown', startInit))
+  dispatchPointer(end.element, 'pointermove', { ...startInit, clientX: endInit.clientX, clientY: endInit.clientY })
+  end.element.dispatchEvent(new MouseEvent('mousemove', { ...startInit, buttons: 1, clientX: endInit.clientX, clientY: endInit.clientY }))
+  dispatchPointer(end.element, 'pointerup', endInit)
+  end.element.dispatchEvent(new MouseEvent('mouseup', endInit))
+  await waitForPageSettled(ACTION_SETTLE)
+  return withPageDelta(`Dragged ${describeTarget(start)} to ${describeTarget(end)}.`, ctx)
 }
 
 function numberArg(args: Record<string, unknown>, name: string): number {

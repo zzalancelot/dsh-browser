@@ -73,6 +73,25 @@ describe('stealth pointer trail', () => {
     expect(Math.max(...moves.map((m) => m.at))).toBeLessThan(down!.at)
   })
 
+  it('still clicks when animation frames never fire', async () => {
+    document.body.innerHTML = `<button id="go">Go</button>`
+    const button = document.getElementById('go') as HTMLButtonElement
+    layout(button)
+    let clicked = false
+    button.addEventListener('click', () => { clicked = true })
+    const original = window.requestAnimationFrame
+    window.requestAnimationFrame = (() => 1) as typeof window.requestAnimationFrame
+    try {
+      setContentPolicy({ pointerTrail: true, minimalScroll: true })
+      const ids = new ElementIds()
+      const view = buildSnapshot(ids, { budget: BUDGET }, null)
+      await runAction('browser_click', { index: view.items[0]!.index }, { ids, budget: BUDGET })
+      expect(clicked).toBe(true)
+    } finally {
+      window.requestAnimationFrame = original
+    }
+  })
+
   it('skips the trail when stealth pointerTrail is disabled', async () => {
     document.body.innerHTML = `<button id="go">Go</button>`
     const button = document.getElementById('go') as HTMLButtonElement

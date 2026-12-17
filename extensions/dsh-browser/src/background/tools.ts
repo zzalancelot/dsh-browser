@@ -39,6 +39,7 @@ import type { InputSetupRequest, InputSetupResult } from '../shared/input-setup.
 import { writeClipboard } from './clipboard-write.ts'
 import type { ClipboardWriteOutcome } from '../shared/clipboard.ts'
 import { resolveDebuggerFrame } from './debugger-frame.ts'
+import { normalizeBrowserCall } from './browser-call.ts'
 
 /** A tool call from the bridge. */
 export interface ToolCall {
@@ -75,6 +76,10 @@ const ACTION_DELTA_TOOLS = new Set([
   'browser_clipboard',
   'browser_feishu_markdown',
   'browser_wait',
+  'browser_fill',
+  'browser_hover',
+  'browser_select_option',
+  'browser_drag',
 ])
 const ACTION_DELTA_GUIDANCE = 'The page settled and its current changes are included below. Continue from this state; take another snapshot only when broader page context is needed.'
 const NAVIGATION_CANDIDATE_TOOLS = new Set([
@@ -103,6 +108,11 @@ const STATE_CHANGING_PAGE_TOOLS = new Set([
   'browser_scroll',
   'browser_clipboard',
   'browser_upload',
+  'browser_fill',
+  'browser_hover',
+  'browser_select_option',
+  'browser_drag',
+  'browser_handle_dialog',
   'browser_navigate',
   'browser_back',
   'browser_forward',
@@ -122,6 +132,8 @@ function isPageContentReadCall(call: ToolCall): boolean {
     || call.name === 'browser_get_text'
     || call.name === 'browser_screenshot'
     || call.name === 'browser_automation_signals'
+    || call.name === 'browser_get_bounding_box'
+    || call.name === 'browser_highlight'
 }
 
 /** Whether action-delta snapshot should be requested after this call. */
@@ -251,6 +263,7 @@ async function sendAction(
     type: 'DSH_ACTION',
     action: call.name,
     args: withoutFrame(call.args),
+    frameId: frame.frameId,
     ...budget === undefined ? {} : { budget },
     ...includePageDelta ? { includePageDelta: true } : {},
     ...policy === undefined ? {} : { policy },
@@ -349,6 +362,8 @@ async function dispatchTabNativeTool(
   signal?: AbortSignal,
   targetStillAllowed?: () => boolean,
   commitAction?: () => void,
+  /** When true, wait for load and attach an opportunistic page snapshot. */
+  includeNavigationSnapshot: boolean = false,
 ): Promise<ToolAnswer | undefined> {
   if (call.name === 'browser_snapshot') return tabMetadataSnapshot(tabId, windowId, tabTitle, tabUrl, budget.maxChars)
   if (!TAB_NATIVE_TOOLS.has(call.name)) return undefined
@@ -399,6 +414,20 @@ async function dispatchTabNativeTool(
   }
   if (isCancelled(call, signal)) return cancelled()
   if (targetStillAllowed?.() === false) return targetChanged()
+  if (includeNavigationSnapshot) {
+    const settled = await waitForTabStatusComplete(tabId, signal, 8_000)
+    if (isCancelled(call, signal)) return cancelled()
+    if (targetStillAllowed?.() === false) return targetChanged()
+    if (settled) {
+      try {
+        await injectContentScript(tabId).catch(() => undefined)
+        const snapshot = await snapshotAfterNavigation(tabId, call, text, budget, targetStillAllowed)
+        if (snapshot !== undefined) return snapshot
+      } catch {
+        // Fall through to the pending guidance when the page is not readable yet.
+      }
+    }
+  }
   return { ok: true, result: { text, navigationPending: true } }
 }
 
@@ -550,6 +579,7 @@ function describeClipboardWrite(outcome: ClipboardWriteOutcome): string {
 
 /** Describe the target in a status line without echoing page text. */
 function describeTarget(args: Record<string, unknown>): string {
+  if (typeof args.ref === 'string' && args.ref !== '') return `element ${args.ref}`
   if (args.index !== undefined) return `element [${String(args.index)}]`
   if (typeof args.selector === 'string') return `element (${args.selector})`
   return 'the focused element'
@@ -770,10 +800,11 @@ async function prepareInputTarget(
   args: Record<string, unknown>,
   select: 'none' | 'contents' | 'end',
 ): Promise<void> {
-  if (args.index === undefined && typeof args.selector !== 'string') return
+  if (args.index === undefined && args.ref === undefined && typeof args.selector !== 'string') return
   await sendInputSetup(tabId, frame, {
     op: 'prepare',
     ...(args.index === undefined ? {} : { index: args.index as number }),
+    ...(typeof args.ref === 'string' ? { ref: args.ref } : {}),
     ...(typeof args.selector === 'string' ? { selector: args.selector } : {}),
     select,
   })
@@ -895,7 +926,7 @@ async function trustedUpload(
   runtime: InputRuntime | undefined,
 ): Promise<ToolAnswer | undefined> {
   const args = call.args
-  if (args.index === undefined && typeof args.selector !== 'string') {
+  if (args.index === undefined && args.ref === undefined && typeof args.selector !== 'string') {
     throw new InputError('bad-args', 'browser_upload needs index or selector for the file input.')
   }
   const paths = requestedPaths(args.paths)
@@ -905,6 +936,7 @@ async function trustedUpload(
     op: 'upload-mark',
     token,
     ...(args.index === undefined ? {} : { index: args.index as number }),
+    ...(typeof args.ref === 'string' ? { ref: args.ref } : {}),
     ...(typeof args.selector === 'string' ? { selector: args.selector } : {}),
   })
   if (mark.op !== 'upload-mark') {
@@ -1006,8 +1038,19 @@ async function dispatchOnce(
   if (isCancelled(call, signal)) return cancelled()
   if (targetStillAllowed?.() === false) return targetChanged()
   const requestPageDelta = includeActionDelta && hasSnapshotBaseline && wantsActionDelta(call)
+  // History / reload often restores via bfcache without a new content-script
+  // ready event. Use a shorter ready ceiling, then fall back to tab-complete.
+  const historyLikeNavigation = call.name === 'browser_back'
+    || call.name === 'browser_forward'
+    || call.name === 'browser_reload'
   const navigationWait = includeActionDelta && isNavigationCandidateTool(call.name)
-    ? waitForNextDocumentReady(tabId, frameId, frame.documentId, signal)
+    ? waitForNextDocumentReady(
+      tabId,
+      frameId,
+      frame.documentId,
+      signal,
+      historyLikeNavigation ? 2_500 : undefined,
+    )
     : undefined
   let response: unknown
   const stateChanging = isStateChangingPageCall(call)
@@ -1045,7 +1088,12 @@ async function dispatchOnce(
     const ready = await navigationWait.ready
     if (isCancelled(call, signal)) return cancelled()
     if (targetStillAllowed?.() === false) return targetChanged()
-    if (ready) {
+    // bfcache / same-document history can skip DSH_CONTENT_READY. Still try a
+    // short settle + snapshot so back/forward/reload stay one-shot like click.
+    const settled = ready || await waitForTabStatusComplete(tabId, signal, 2_000)
+    if (isCancelled(call, signal)) return cancelled()
+    if (targetStillAllowed?.() === false) return targetChanged()
+    if (settled) {
       try {
         const snapshot = await snapshotAfterNavigation(tabId, call, text, budget, targetStillAllowed)
         if (snapshot !== undefined) return snapshot
@@ -1381,6 +1429,31 @@ async function dispatchScreenshot(
   }
 }
 
+async function handleDialog(
+  tabId: number,
+  call: ToolCall,
+  runtime: InputRuntime | undefined,
+): Promise<ToolAnswer> {
+  if (runtime === undefined || !runtime.supported) {
+    return inputUnavailable(runtime?.unavailableReason ?? 'Handling a page dialog requires the debugger input channel.')
+  }
+  const accept = call.args.accept !== false
+  const promptText = typeof call.args.promptText === 'string' ? call.args.promptText : undefined
+  try {
+    await runtime.run(tabId, async (client) => {
+      await client.send('Page.enable')
+      await client.send('Page.handleJavaScriptDialog', {
+        accept,
+        ...promptText === undefined ? {} : { promptText },
+      })
+    })
+  } catch (error: unknown) {
+    const detail = error instanceof Error ? error.message : String(error)
+    return unavailable(`The dialog could not be handled: ${detail}`)
+  }
+  return { ok: true, result: { text: accept ? 'Accepted the dialog.' : 'Dismissed the dialog.' } }
+}
+
 /**
  * Dispatch one tool call to the selected tab's content script.
  * @param call - the tool call to execute.
@@ -1404,6 +1477,9 @@ export async function dispatchToolCall(
   targetStillAllowed?: () => boolean,
   tabManagement: TabManagementContext = { unrestrictedAccess: false },
 ): Promise<ToolAnswer> {
+  const normalized = normalizeBrowserCall(call)
+  if ('ok' in normalized) return normalized
+  call = normalized
   if (call.name === 'browser_open_tab') {
     return unavailable('browser_open_tab must be dispatched through the background open-tab path.')
   }
@@ -1450,7 +1526,7 @@ export async function dispatchToolCall(
   if (targetStillAllowed?.() === false) return targetChanged()
   const frameError = validateFrameTarget(call, frames)
   if (frameError !== undefined) return frameError
-  if (!isInjectablePage(tab.url) && !TAB_NATIVE_TOOLS.has(call.name) && call.name !== 'browser_screenshot') {
+  if (!isInjectablePage(tab.url) && !TAB_NATIVE_TOOLS.has(call.name) && call.name !== 'browser_screenshot' && call.name !== 'browser_handle_dialog') {
     return unavailable('The current page DOM is protected by the browser. Only snapshot metadata, navigate, back, forward, and reload are available on this page.')
   }
   const targetError = validateElementTarget(call, tab.id, frames)
@@ -1490,6 +1566,9 @@ export async function dispatchToolCall(
   if (call.name === 'browser_screenshot') {
     return dispatchScreenshot(tab, call, signal, targetStillAllowed, tabManagement.keepBrowserInBackground)
   }
+  if (call.name === 'browser_handle_dialog') {
+    return handleDialog(tab.id, call, tabManagement.input)
+  }
   return dispatchInjectableToolCall(
     tab,
     executionFrames,
@@ -1520,13 +1599,19 @@ const INDEX_TARGETED_TOOLS = new Set([
   'browser_scroll',
   'browser_clipboard',
   'browser_upload',
+  'browser_fill',
+  'browser_hover',
+  'browser_select_option',
+  'browser_drag',
+  'browser_highlight',
+  'browser_get_bounding_box',
 ])
 
 function validateElementTarget(call: ToolCall, tabId: number, frames: TabFrame[]): ToolAnswer | undefined {
   // A selector or the focused element is self-contained; only a snapshot index
   // needs a snapshot of the same document to resolve.
   if (!INDEX_TARGETED_TOOLS.has(call.name)) return undefined
-  if (call.args.index === undefined) return undefined
+  if (call.args.index === undefined && call.args.ref === undefined) return undefined
   const frameId = requestedFrame(call.args)
   const frame = frames.find((candidate) => candidate.frameId === frameId)
   const snapshotted = snapshotDocumentsByTab.get(tabId)?.get(frameId)
@@ -1575,7 +1660,18 @@ async function dispatchInjectableToolCall(
     const prepared = await prepareTabForPageTools(tabId, tab.url, signal)
     if (!prepared) {
       if (isCancelled(call, signal)) return cancelled()
-      const native = await dispatchTabNativeTool(tabId, tab.url, tab.title, tab.windowId, call, effectiveBudget, signal, targetStillAllowed, tabManagement.commitAction)
+      const native = await dispatchTabNativeTool(
+        tabId,
+        tab.url,
+        tab.title,
+        tab.windowId,
+        call,
+        effectiveBudget,
+        signal,
+        targetStillAllowed,
+        tabManagement.commitAction,
+        tabManagement.unrestrictedAccess || sharePageContent === 'auto',
+      )
       if (native !== undefined) return native
       return unavailable('The page is still loading. Call browser_snapshot again in a moment.')
     }
@@ -1623,7 +1719,18 @@ async function dispatchInjectableToolCall(
       try {
         await injectContentScript(tabId)
       } catch {
-        return await dispatchTabNativeTool(tabId, tab.url, tab.title, tab.windowId, call, effectiveBudget, signal, targetStillAllowed, tabManagement.commitAction)
+        return await dispatchTabNativeTool(
+          tabId,
+          tab.url,
+          tab.title,
+          tab.windowId,
+          call,
+          effectiveBudget,
+          signal,
+          targetStillAllowed,
+          tabManagement.commitAction,
+          tabManagement.unrestrictedAccess || sharePageContent === 'auto',
+        )
           ?? unavailable('The content script could not be loaded on this page. Its DOM does not support browser operations.')
       }
     }

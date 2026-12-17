@@ -166,7 +166,7 @@ describe('region-scoped snapshot', () => {
     expect(ids.elementByIndex(side!.index)).toBe(document.getElementById('side-btn'))
 
     const clicked = await runAction('browser_click', { index: side!.index }, { ids, budget: BUDGET })
-    expect(clicked.text).toContain(`[${side!.index}]`)
+    expect(clicked.text).toContain(`e${side!.index}`)
   })
 
   it('reports invalid region selectors as bad-args', async () => {

@@ -303,6 +303,7 @@ describe('dispatchToolCall', () => {
       action: 'browser_snapshot',
       args: { delta: false },
       budget,
+      frameId: 0,
     }, { documentId: 'document-7' })
   })
 
@@ -685,6 +686,7 @@ describe('dispatchToolCall', () => {
       args: { index: 3 },
       budget: expect.objectContaining({ maxItems: 60 }),
       includePageDelta: true,
+      frameId: 8,
     }, { documentId: 'child-doc' })
   })
 
@@ -722,6 +724,7 @@ describe('dispatchToolCall', () => {
       args: { index: 3 },
       budget,
       includePageDelta: true,
+      frameId: 0,
     }, { documentId: 'document-33' })
   })
 
@@ -760,6 +763,7 @@ describe('dispatchToolCall', () => {
       type: 'DSH_ACTION',
       action: 'browser_click',
       args: { index: 2 },
+      frameId: 0,
     }, { documentId: 'document-34' })
   })
 

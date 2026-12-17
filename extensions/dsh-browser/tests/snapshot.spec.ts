@@ -22,13 +22,12 @@ describe('buildSnapshot', () => {
     expect(view.items.length).toBeGreaterThanOrEqual(3)
     const text = renderSnapshot(view, false)
     expect(text).toContain('Title: 示例页标题')
-    expect(text).toContain('Main content:')
-    expect(text).toContain('Interactive elements:')
-    expect(text).toContain('Form fields:')
+    expect(text).toContain('[ref=e')
     expect(text).toContain('登录')
     expect(text).toContain('user@example.com')
     expect(text).toContain('value="••••"')
     expect(text).not.toContain('hunter2')
+    expect(text).toMatch(/- (link|button|textbox) ".*" \[ref=e\d+\]/)
   })
 
   it('increments versions and keeps element ids stable', () => {
@@ -56,14 +55,14 @@ describe('buildSnapshot', () => {
     expect(second.changed).toContain(ids.indexOf(a))
     expect(second.changed).not.toContain(bIndex)
     const secondText = renderSnapshot(second, true)
-    expect(secondText).toContain('Changed interactive elements:')
+    expect(secondText).toContain('[ref=')
     expect(secondText).toContain('甲已改名')
     expect(secondText).not.toContain('Call browser_snapshot again')
 
     document.getElementById('b')!.remove()
     const third = buildSnapshot(ids, { delta: true, budget: BUDGET }, second)
     expect(third.removed).toContain(bIndex)
-    expect(renderSnapshot(third, true)).toContain('Removed elements:')
+    expect(renderSnapshot(third, true)).toContain('Removed:')
   })
 
   it('renders wrapped checkbox labels and explicit checked state', () => {
@@ -73,16 +72,16 @@ describe('buildSnapshot', () => {
     const first = buildSnapshot(ids, { budget: BUDGET }, null)
     const firstText = renderSnapshot(first, false)
 
-    expect(firstText).toContain('checkbox "邮件通知" [unchecked]')
-    expect(firstText).toContain('checked=false')
+    expect(firstText).toContain('checkbox "邮件通知"')
+    expect(firstText).toContain('[unchecked]')
     expect(firstText).not.toContain('value="on"')
 
     checkbox.checked = true
     const second = buildSnapshot(ids, { delta: true, budget: BUDGET }, first)
     const secondText = renderSnapshot(second, true)
     expect(second.changed).toContain(ids.indexOf(checkbox))
-    expect(secondText).toContain('checkbox "邮件通知" [checked]')
-    expect(secondText).toContain('checked=true')
+    expect(secondText).toContain('checkbox "邮件通知"')
+    expect(secondText).toContain('[checked]')
   })
 
   it('includes changed main content in delta snapshots', () => {
@@ -93,7 +92,6 @@ describe('buildSnapshot', () => {
 
     const second = buildSnapshot(ids, { delta: true, budget: BUDGET }, first)
     const text = renderSnapshot(second, true)
-    expect(text).toContain('Changed main content:')
     expect(text).toContain('结算完成')
   })
 

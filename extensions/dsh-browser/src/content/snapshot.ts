@@ -24,6 +24,7 @@ import {
 } from './extract.ts'
 import { ElementIds } from './ids.ts'
 import { isSensitiveField, maskValue } from './privacy.ts'
+import { formatElementRef } from '../shared/element-ref.ts'
 
 /** Role label per element kind (model-facing vocabulary). */
 function roleOf(el: Element, source: InteractiveSource): string {
@@ -37,11 +38,14 @@ function roleOf(el: Element, source: InteractiveSource): string {
     switch (el.type) {
       case 'checkbox': return 'checkbox'
       case 'radio': return 'radio'
-      default: return 'input'
+      case 'button':
+      case 'submit':
+      case 'reset': return 'button'
+      default: return 'textbox'
     }
   }
-  if (el instanceof HTMLSelectElement) return 'select'
-  if (el instanceof HTMLTextAreaElement) return 'textarea'
+  if (el instanceof HTMLSelectElement) return 'combobox'
+  if (el instanceof HTMLTextAreaElement) return 'textbox'
   if (el instanceof HTMLElement && el.isContentEditable) return 'contenteditable'
   return el.tagName.toLowerCase()
 }
@@ -75,6 +79,22 @@ interface FormFieldView {
   hidden?: boolean
 }
 
+/** One accessibility node in the model-facing tree. */
+export interface SnapshotNode {
+  index: number
+  ref: string
+  role: string
+  name: string
+  depth: number
+  interactive: boolean
+  disabled?: boolean
+  checked?: boolean
+  hidden?: boolean
+  href?: string
+  value?: string
+  masked?: boolean
+}
+
 /** One page snapshot. */
 export interface SnapshotView {
   version: number
@@ -84,6 +104,9 @@ export interface SnapshotView {
   main: string
   items: InventoryItem[]
   forms: FormFieldView[]
+  nodes: SnapshotNode[]
+  frameId: number
+  compact: boolean
   /** ids that changed since the last snapshot (delta mode). */
   changed: number[]
   /** ids that disappeared since the last snapshot (delta mode). */
@@ -109,6 +132,10 @@ export interface SnapshotBudget {
 export interface SnapshotOptions {
   delta?: boolean
   region?: string
+  interactive?: boolean
+  compact?: boolean
+  maxDepth?: number
+  frameId?: number
   budget: SnapshotBudget
 }
 
@@ -241,9 +268,12 @@ export function buildSnapshot(ids: ElementIds, options: SnapshotOptions, last: S
   // drop out-of-region indexes (actions may still target them by prior numbers).
   const fullCollected = collectInteractive(document)
   const fullHiddenForms = collectHiddenForms(document)
+  const treeNames = new Map<Element, string>()
+  const fullTree = collectTreeElements(document, options, treeNames)
   const assignResult = ids.assign([
     ...fullCollected.map((entry) => entry.element),
     ...fullHiddenForms,
+    ...fullTree,
   ])
   const collected = regionRoot instanceof Document
     ? fullCollected
@@ -285,14 +315,16 @@ export function buildSnapshot(ids: ElementIds, options: SnapshotOptions, last: S
       || Number(a.source === 'heuristic') - Number(b.source === 'heuristic')
       || b.depth - a.depth)
 
-  // Cache accessible names for the budgeted subset so the interactive and form
-  // inventories do not recompute the same ARIA walk for shared controls.
-  const names = new Map<Element, string>()
+  // Cache accessible names so the inventory and the tree do not repeat the
+  // same ARIA walk. Hidden form labels stay on their own map: formControlLabel
+  // can differ from accessibleName.
+  const hiddenNames = new Map<Element, string>()
   const nameOf = (element: Element, hidden = false): string => {
-    let name = names.get(element)
+    const cache = hidden ? hiddenNames : treeNames
+    let name = cache.get(element)
     if (name === undefined) {
       name = hidden ? formControlLabel(element) : accessibleName(element)
-      names.set(element, name)
+      cache.set(element, name)
     }
     return name
   }
@@ -389,8 +421,161 @@ export function buildSnapshot(ids: ElementIds, options: SnapshotOptions, last: S
       itemsDropped: Math.max(0, elements.length - options.budget.maxItems),
       formsDropped,
     },
+    nodes: buildSnapshotNodes(
+      ids,
+      regionRoot,
+      options,
+      new Set(elements),
+      sourceByElement,
+      forms,
+      treeNames,
+    ),
+    frameId: options.frameId ?? 0,
+    compact: options.compact === true,
     budgetChars: options.budget.maxChars,
   }
+}
+
+const STRUCTURAL_ROLES = new Set([
+  'heading', 'main', 'navigation', 'banner', 'contentinfo', 'complementary', 'form',
+  'list', 'listitem', 'img', 'paragraph', 'dialog', 'alert', 'status',
+])
+
+function structuralRole(el: Element): string | undefined {
+  const explicit = el.getAttribute('role')
+  if (explicit !== null && explicit !== '') return explicit
+  const tag = el.tagName.toLowerCase()
+  if (/^h[1-6]$/.test(tag)) return 'heading'
+  if (tag === 'main') return 'main'
+  if (tag === 'nav') return 'navigation'
+  if (tag === 'header') return 'banner'
+  if (tag === 'footer') return 'contentinfo'
+  if (tag === 'aside') return 'complementary'
+  if (tag === 'form') return 'form'
+  if (tag === 'ul' || tag === 'ol') return 'list'
+  if (tag === 'li') return 'listitem'
+  if (tag === 'img') return 'img'
+  if (tag === 'p') return 'paragraph'
+  return undefined
+}
+
+function cachedAccessibleName(el: Element, names: Map<Element, string>): string {
+  const cached = names.get(el)
+  if (cached !== undefined) return cached
+  const name = accessibleName(el)
+  names.set(el, name)
+  return name
+}
+
+function shouldEmitStructural(el: Element, compact: boolean, names: Map<Element, string>): boolean {
+  const role = structuralRole(el)
+  if (role === undefined) return false
+  if (compact && (role === 'paragraph' || role === 'img' || role === 'list' || role === 'listitem')) return false
+  if (role === 'paragraph' || role === 'listitem' || role === 'heading' || role === 'img') {
+    const name = cachedAccessibleName(el, names)
+    return name.trim() !== '' && name !== el.tagName.toLowerCase()
+  }
+  return STRUCTURAL_ROLES.has(role)
+}
+
+function collectTreeElements(root: Document | Element, options: SnapshotOptions, names: Map<Element, string>): Element[] {
+  const found: Element[] = []
+  const start = root instanceof Document ? root.body : root
+  if (start === null) return found
+  const walk = (el: Element, depth: number): void => {
+    if (!isVisible(el) && el !== start) return
+    const emit = options.interactive === true ? false : shouldEmitStructural(el, options.compact === true, names)
+    if (emit && (options.maxDepth === undefined || depth <= options.maxDepth)) found.push(el)
+    if (options.maxDepth !== undefined && depth >= options.maxDepth) return
+    for (const child of el.children) walk(child, emit ? depth + 1 : depth)
+  }
+  walk(start, 0)
+  return found
+}
+
+function buildSnapshotNodes(
+  ids: ElementIds,
+  regionRoot: Document | Element,
+  options: SnapshotOptions,
+  interactive: Set<Element>,
+  sourceByElement: Map<Element, InteractiveSource>,
+  forms: FormFieldView[],
+  names: Map<Element, string>,
+): SnapshotNode[] {
+  const frameId = options.frameId ?? 0
+  const compact = options.compact === true
+  const nodes: SnapshotNode[] = []
+  const start = regionRoot instanceof Document ? regionRoot.body : regionRoot
+  if (start === null) return nodes
+  const formByIndex = new Map(forms.map((form) => [form.index, form]))
+
+  const walk = (el: Element, depth: number): void => {
+    if (!isVisible(el) && el !== start) return
+    const isInteractive = interactive.has(el)
+    const emit = options.interactive === true
+      ? isInteractive
+      : isInteractive || shouldEmitStructural(el, compact, names)
+    if (emit && (options.maxDepth === undefined || depth <= options.maxDepth)) {
+      const index = ids.indexOf(el)
+      if (index !== undefined) {
+        const source = sourceByElement.get(el)
+        const form = formByIndex.get(index)
+        const node: SnapshotNode = {
+          index,
+          ref: formatElementRef(index, frameId),
+          role: isInteractive ? roleOf(el, source ?? 'selector') : (structuralRole(el) ?? el.tagName.toLowerCase()),
+          name: cachedAccessibleName(el, names),
+          depth,
+          interactive: isInteractive,
+        }
+        if (el instanceof HTMLButtonElement && el.disabled) node.disabled = true
+        if (el instanceof HTMLInputElement && el.disabled) node.disabled = true
+        if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) node.checked = el.checked
+        if (!compact && el instanceof HTMLAnchorElement && el.href !== '') node.href = hrefHeadline(el.href)
+        if (form !== undefined) {
+          node.value = form.masked ? '••••' : form.value
+          node.masked = form.masked
+          if (form.checked !== undefined) node.checked = form.checked
+          if (form.hidden === true) node.hidden = true
+        }
+        nodes.push(node)
+      }
+    }
+    if (options.maxDepth !== undefined && depth >= options.maxDepth) return
+    for (const child of el.children) walk(child, emit ? depth + 1 : depth)
+  }
+  walk(start, 0)
+
+  for (const form of forms) {
+    if (form.hidden !== true) continue
+    if (nodes.some((node) => node.index === form.index)) continue
+    nodes.push({
+      index: form.index,
+      ref: formatElementRef(form.index, frameId),
+      role: form.kind === 'checkbox' || form.kind === 'radio' ? form.kind : 'textbox',
+      name: form.label,
+      depth: 0,
+      interactive: true,
+      hidden: true,
+      value: form.masked ? '••••' : form.value,
+      masked: form.masked,
+      ...form.checked === undefined ? {} : { checked: form.checked },
+    })
+  }
+
+  const cap = Math.max(options.budget.maxItems * 3, options.budget.maxItems)
+  if (nodes.length <= cap) return nodes
+  const interactiveIds = new Set(
+    nodes.filter((node) => {
+      const el = ids.elementByIndex(node.index)
+      return el !== undefined && interactive.has(el)
+    }).map((node) => node.index),
+  )
+  const kept: SnapshotNode[] = []
+  for (const node of nodes) {
+    if (interactiveIds.has(node.index) || kept.length < cap) kept.push(node)
+  }
+  return kept
 }
 
 /** Resolve a region selector to its root element, or the document when unset. */
@@ -453,30 +638,24 @@ function capRendered(text: string, budgetChars: number): string {
   return `${text.slice(0, budgetChars)}…(truncated to the snapshot character budget)`
 }
 
-function renderItem(item: InventoryItem): string {
-  const discoveryState = item.source === 'overlay'
+function renderNode(node: SnapshotNode, item?: InventoryItem): string {
+  const discoveryState = item?.source === 'overlay'
     ? 'overlay'
-    : item.source === 'heuristic'
-    ? (item.depth !== undefined && item.depth > 1 ? `heuristic/depth=${item.depth}` : 'heuristic')
-    : undefined
+    : item?.source === 'heuristic'
+      ? (item.depth !== undefined && item.depth > 1 ? `heuristic/depth=${item.depth}` : 'heuristic')
+      : undefined
   const state = [
-    item.disabled === true ? 'disabled' : undefined,
-    item.checked === undefined ? undefined : item.checked ? 'checked' : 'unchecked',
-    item.inViewport ? undefined : 'outside viewport',
+    node.disabled === true ? 'disabled' : undefined,
+    node.checked === undefined ? undefined : node.checked ? 'checked' : 'unchecked',
+    node.hidden === true ? 'hidden' : undefined,
     discoveryState,
-  ].filter((value) => value !== undefined).join('/')
-  const stateText = state === '' ? '' : ` [${state}]`
-  const hrefText = item.href !== undefined ? ` → ${item.href}` : ''
-  return `  [${item.index}] ${item.role} "${item.name}"${stateText}${hrefText}`
-}
-
-function renderForm(form: FormFieldView, includeIdentity: boolean): string {
-  const identity = includeIdentity ? `${form.label} (${form.kind}) ` : ''
-  const state = form.checked === undefined
-    ? `value="${form.masked ? '••••' : form.value}"`
-    : `checked=${String(form.checked)}`
-  const hidden = form.hidden === true ? ' hidden' : ''
-  return `  [${form.index}] ${identity}${state}${form.required === true ? ' required' : ''}${hidden}`
+  ].filter((value) => value !== undefined)
+  const stateText = state.length === 0 ? '' : ` [${state.join(' ')}]`
+  const valueText = node.value === undefined || node.value === ''
+    ? ''
+    : ` value="${node.masked === true ? '••••' : node.value}"`
+  const hrefText = node.href !== undefined ? ` → ${node.href}` : ''
+  return `${'  '.repeat(node.depth)}- ${node.role} "${node.name}" [ref=${node.ref}]${stateText}${valueText}${hrefText}`
 }
 
 function appendTruncationNotes(lines: string[], view: SnapshotView): void {
@@ -484,63 +663,46 @@ function appendTruncationNotes(lines: string[], view: SnapshotView): void {
   if (view.truncated.mainChars > 0) notes.push(`Main content truncated by ${view.truncated.mainChars} characters`)
   if (view.truncated.itemsDropped > 0) notes.push(`${view.truncated.itemsDropped} additional elements omitted`)
   if (view.truncated.formsDropped > 0) notes.push(`${view.truncated.formsDropped} additional form fields omitted`)
-  if (notes.length > 0) lines.push(`\n(${notes.join('; ')}. Use browser_get_text or specify region for more content.)`)
+  if (notes.length > 0) lines.push(`\n(${notes.join('; ')}. Use browser_get_text or selector for more content.)`)
 }
 
 export function renderSnapshot(view: SnapshotView, delta: boolean, maxChars: number = view.budgetChars): string {
   const lines: string[] = []
   if (delta) {
     lines.push(`Page change v${view.version} (${view.url})`)
-    const elementChanges = view.changed.filter((id) => id !== -1)
-    const changedIds = new Set(elementChanges)
-    const changedItems = view.items.filter((item) => changedIds.has(item.index))
-    const changedForms = view.forms.filter((form) => changedIds.has(form.index))
-
-    lines.push(`Status: ${view.ready}${view.reindexed ? ' (element indices were reassigned; use the indices in this snapshot)' : ''}`)
+    lines.push(`Status: ${view.ready}${view.reindexed ? ' (some refs expired; use the refs in this snapshot)' : ''}`)
     if (view.changed.includes(-1)) {
       lines.push(`Title: ${view.title || '(untitled)'}`)
       if (view.main.length > 0) {
         lines.push('')
-        lines.push('Changed main content:')
         lines.push(view.main)
       }
     }
-    if (changedItems.length > 0) {
+    const changed = new Set(view.changed.filter((id) => id !== -1))
+    const itemsByIndex = new Map(view.items.map((item) => [item.index, item]))
+    const changedNodes = view.nodes.filter((node) => changed.has(node.index))
+    if (changedNodes.length > 0) {
       lines.push('')
-      lines.push('Changed interactive elements:')
-      for (const item of changedItems) lines.push(renderItem(item))
+      for (const node of changedNodes) lines.push(renderNode(node, itemsByIndex.get(node.index)))
     }
-    if (changedForms.length > 0) {
-      lines.push('')
-      lines.push('Changed form fields:')
-      const renderedItems = new Set(changedItems.map((item) => item.index))
-      for (const form of changedForms) lines.push(renderForm(form, !renderedItems.has(form.index)))
+    if (view.removed.length > 0) {
+      lines.push(`Removed: ${view.removed.map((id) => formatElementRef(id, view.frameId)).join(', ')}`)
     }
-    if (view.removed.length > 0) lines.push(`Removed elements: ${view.removed.join(', ')}`)
     if (view.changed.length === 0 && view.removed.length === 0) lines.push('(No visible changes.)')
     appendTruncationNotes(lines, view)
     return capRendered(lines.join('\n'), maxChars)
   }
   lines.push(`Title: ${view.title || '(untitled)'}`)
   lines.push(`URL: ${view.url}`)
-  lines.push(`Status: ${view.ready}${view.reindexed ? ' (element indices were reassigned; use the indices in this snapshot)' : ''}`)
-  if (view.main.length > 0) {
+  lines.push(`Status: ${view.ready}${view.reindexed ? ' (some refs expired; use the refs in this snapshot)' : ''}`)
+  if (view.compact !== true && view.main.length > 0) {
     lines.push('')
-    lines.push('Main content:')
     lines.push(view.main)
   }
-  if (view.items.length > 0) {
+  if (view.nodes.length > 0) {
     lines.push('')
-    lines.push('Interactive elements:')
-    for (const item of view.items) lines.push(renderItem(item))
-  }
-  if (view.forms.length > 0) {
-    lines.push('')
-    lines.push('Form fields:')
-    const renderedItems = new Set(view.items.map((item) => item.index))
-    for (const form of view.forms) {
-      lines.push(renderForm(form, !renderedItems.has(form.index)))
-    }
+    const itemsByIndex = new Map(view.items.map((item) => [item.index, item]))
+    for (const node of view.nodes) lines.push(renderNode(node, itemsByIndex.get(node.index)))
   }
   appendTruncationNotes(lines, view)
   return capRendered(lines.join('\n'), maxChars)

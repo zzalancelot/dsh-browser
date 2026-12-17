@@ -136,7 +136,7 @@ describe('browser_scroll targeting', () => {
       direction: 'down',
       index: 0,
       selector: '#pane',
-    }, { ids, budget: BUDGET })).rejects.toThrow(/either index or selector/)
+    }, { ids, budget: BUDGET })).rejects.toThrow(/either ref or selector/)
   })
 
   it('falls back to the page when the target has no scrollable container', async () => {

@@ -4,23 +4,22 @@
 
 dsh 的**浏览器操作端**：让模型直接读取并操作你在浏览器里打开的页面——抓取内容、点击元素、填写表单、滚动与导航，全部在真实页面执行、登录态保留。侧边栏面板是与模型对话的入口。
 
-浏览器页面以结构化文本和带编号的交互元素清单呈现。`browser_screenshot` 也可经批准后截取受控页面的可视区域。DSH 宿主声明图片能力时，侧栏接收 PNG、JPEG、WebP 和 GIF，并渲染会话中的持久图片附件。
+实验分支把浏览器页面呈现为带稳定 ref 的可访问性快照。`browser_take_screenshot` 可经批准后截取受控页面，截图不能代替 snapshot ref。DSH 宿主声明图片能力时，侧栏接收 PNG、JPEG、WebP 和 GIF，并渲染会话中的持久图片附件。
 
 ## 模型能做什么
 
 | 能力 | 动作 | 说明 |
 |---|---|---|
-| 读取页面 | `browser_snapshot` | 标题/URL/正文/编号交互清单/表单字段（敏感值掩码）；`delta: true` 只返回变化，`frame` 单读 iframe，`query` 定位任意元素并给出选择器 |
-| 截取可视区域 | `browser_screenshot` | 捕获可见像素，不遮盖字段；除非启用了完全控制，否则需要截图审批 |
-| 点击 | `browser_click` | 按编号或选择器点击、双击；支持鼠标按键和修饰键 |
-| 文本 | `browser_type` | 输入文本，`replace` 清空重填；`mode` 选择光标插入或逐字符按键 |
-| 按键 | `browser_press` | 单键与组合键，可跨调用按住修饰键 |
-| 滚动 | `browser_scroll` | 向上、向下滚动页面或指定 iframe，或滚动到顶部、底部 |
+| 读取页面 | `browser_snapshot` | 可访问性树和 ref。可用 `interactive`、`compact`、`maxDepth`、`selector`、`includeDiff` |
+| 截取可视区域 | `browser_take_screenshot` | 只用于观察。除非启用了完全控制，否则需要截图审批 |
+| 点击 | `browser_click` | 按 snapshot 的 `ref` 点击；`selector` 作为后备 |
+| 文本 | `browser_type` / `browser_fill` | 按 `ref` 输入或填写 |
+| 按键 | `browser_press_key` | 单键与组合键 |
+| 悬停 / 选择 / 拖拽 | `browser_hover` / `browser_select_option` / `browser_drag` | 操作 snapshot ref |
+| 滚动 | `browser_scroll` | 滚动页面，或把某个 `ref` 滚入视野 |
 | 剪贴板 / 文件 | `browser_clipboard` / `browser_upload` | 写入或粘贴文本与富文本；把本机文件附加到 file input |
-| 导航 | `browser_navigate` / `browser_open_tab` / `browser_back` / `browser_forward` / `browser_reload` | 受控标签页内跳转，或新开标签页并跟随 |
-| 列出标签页 | `browser_list_tabs` | 列出可访问标签页的稳定 ID、标题、URL 和活动/受控状态 |
-| 跟随标签页 | `browser_follow_tab` | 将后续浏览器工具绑定到已列出的标签页；默认后台，`activate: true` 才切前台 |
-| 关闭标签页 | `browser_close_tab` | 关闭已列出的标签页 |
+| 导航 | `browser_navigate` / `browser_navigate_back` / `browser_forward` / `browser_reload` | 受控标签页内跳转 |
+| 标签页 | `browser_tabs` | `list`、`new`、`select`、`close`，使用上一次列出的 `tabId` |
 | 读区域 | `browser_get_text` | 懒加载内容 / 局部文本 |
 | 等待 | `browser_wait` | 页面加载与渲染稳定检测 |
 | 查看元素与 CSS | `browser_devtools_elements` / `browser_devtools_set_element_style` / `browser_devtools_set_element_attribute` | 高权限：计算样式、盒模型、命中规则，并可现场修改 CSS 与属性来调试 |

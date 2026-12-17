@@ -57,7 +57,7 @@ export function registerScreenshotTool(
 
   const requestScreenshot = (exec: { agent?: unknown; signal: AbortSignal }, args: Record<string, unknown>): Promise<ScreenshotResult> => {
     const sessionId = exec.agent === undefined ? undefined : String((exec.agent as { id: unknown }).id)
-    return gate.callDsh(sessionId, 'browser_screenshot', args, exec.signal, options.toolTimeoutMs) as Promise<ScreenshotResult>
+    return gate.callDsh(sessionId, 'browser_take_screenshot', args, exec.signal, options.toolTimeoutMs) as Promise<ScreenshotResult>
   }
 
   const storeImage = async (image: ScreenshotImage): Promise<ImageAttachmentRef> => {
@@ -77,7 +77,7 @@ export function registerScreenshotTool(
   }
 
   const tool = defineTool({
-    name: 'browser_screenshot',
+    name: 'browser_take_screenshot',
     description: 'Capture the current viewport of the controlled tab as an image and return it for visual inspection. '
       + 'The image is attached as an image content block. Only the active tab of its window can be captured, '
       + 'and only http/https pages.',

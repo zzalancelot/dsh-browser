@@ -43,7 +43,7 @@ function makeHarness(options: {
     return capture(args)
   })
   const dispose = registerScreenshotTool(ctx, { callDsh }, { toolTimeoutMs: 1_000 })
-  const tool = registered.find((r) => r.name === 'browser_screenshot')?.definition
+  const tool = registered.find((r) => r.name === 'browser_take_screenshot')?.definition
   if (tool === undefined) throw new Error('screenshot tool was not registered')
   return { ctx, callDsh, saved, tool, dispose }
 }
@@ -51,9 +51,9 @@ function makeHarness(options: {
 const exec = () => ({ signal: new AbortController().signal })
 
 describe('registerScreenshotTool', () => {
-  it('registers browser_screenshot and disposes', () => {
+  it('registers browser_take_screenshot and disposes', () => {
     const { tool, dispose } = makeHarness()
-    expect(tool.name).toBe('browser_screenshot')
+    expect(tool.name).toBe('browser_take_screenshot')
     expect(typeof tool.execute).toBe('function')
     expect(typeof tool.projectContent).toBe('function')
     dispose()
@@ -65,7 +65,7 @@ describe('registerScreenshotTool', () => {
       text: string
       image: { attachmentId: string; mediaType: string; bytes: number; width: number; height: number; data?: string }
     }
-    expect(callDsh).toHaveBeenCalledWith(undefined, 'browser_screenshot', { format: 'png' }, expect.anything(), 1_000)
+    expect(callDsh).toHaveBeenCalledWith(undefined, 'browser_take_screenshot', { format: 'png' }, expect.anything(), 1_000)
     expect(saved).toHaveLength(1)
     expect(saved[0]!.mediaType).toBe('image/png')
     expect(Buffer.from(saved[0]!.data).toString('base64')).toBe(PNG_BASE64)
@@ -92,7 +92,7 @@ describe('registerScreenshotTool', () => {
   it('forwards jpeg format and quality to the extension', async () => {
     const { tool, callDsh } = makeHarness()
     await (tool.execute as (args: unknown, e: unknown) => Promise<unknown>)({ format: 'jpeg', quality: 70 }, exec())
-    expect(callDsh).toHaveBeenCalledWith(undefined, 'browser_screenshot', { format: 'jpeg', quality: 70 }, expect.anything(), 1_000)
+    expect(callDsh).toHaveBeenCalledWith(undefined, 'browser_take_screenshot', { format: 'jpeg', quality: 70 }, expect.anything(), 1_000)
   })
 
   it('retries once as jpeg when png admission hits the byte limit', async () => {

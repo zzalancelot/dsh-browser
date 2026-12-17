@@ -3,11 +3,10 @@
  * over the bridge to the connected extension, which performs the action in the
  * user's explicitly controlled tab and returns a pure-text result.
  *
- * The browser tool surface uses structured text by design:
- * `browser_snapshot` renders the page as structured text with a numbered
- * interactive inventory, and every other tool addresses elements by that
- * inventory's stable index. Results are single `{ text }` objects rendered as
- * one text ContentBlock.
+ * The browser tool surface follows the Cursor BrowserUse loop:
+ * `browser_snapshot` returns an accessibility tree with stable refs, and
+ * actions address those refs. Screenshots are observation only. Results are
+ * single `{ text }` objects rendered as one text ContentBlock.
  *
  * @module
  */
@@ -107,24 +106,33 @@ export const BROWSER_TOOL_NAMES = [
   'browser_click',
   'browser_focus',
   'browser_type',
-  'browser_press',
+  'browser_fill',
+  'browser_press_key',
+  'browser_hover',
   'browser_scroll',
+  'browser_select_option',
+  'browser_drag',
   'browser_navigate',
-  'browser_open_tab',
+  'browser_navigate_back',
+  'browser_tabs',
   'browser_open_window',
-  'browser_list_tabs',
-  'browser_follow_tab',
-  'browser_close_tab',
-  'browser_back',
   'browser_forward',
   'browser_reload',
   'browser_get_text',
   'browser_wait',
+  'browser_handle_dialog',
+  'browser_highlight',
+  'browser_get_bounding_box',
   'browser_clipboard',
   'browser_upload',
   'browser_feishu_markdown',
   'browser_automation_signals',
 ] as const
+
+const REF_PARAMETER = {
+  type: 'string' as const,
+  description: 'Element ref from the latest browser_snapshot, such as e12 or f3e4.',
+}
 
 /**
  * Register the browser tools on `ctx.tools`. Disposers are returned for the
@@ -168,10 +176,13 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
   const debuggerInput = options.debuggerInput === true
   const snapshot = (): ToolDefinition => defineTool({
     name: 'browser_snapshot',
-    description: `Read the page and accessible iframes as structured text with numbered action targets. Use query to locate any element (including non-semantic controls and hidden focus proxies) and get its selector. Use frame to read one iframe with the full budget, and delta=true for changes only. ${UNTRUSTED_CONTENT_WARNING}`,
+    description: `Read the accessibility tree. Act on refs, then snapshot again after the page changes. ${UNTRUSTED_CONTENT_WARNING}`,
     parameters: {
-      delta: { type: 'boolean', description: 'Return changes since the previous snapshot.' },
-      region: { type: 'string', description: 'CSS selector or "main" to read only that region.' },
+      interactive: { type: 'boolean', description: 'Keep only interactive nodes.' },
+      compact: { type: 'boolean', description: 'Drop plain text, images, and link targets.' },
+      maxDepth: { type: 'number', description: 'Maximum tree depth.' },
+      selector: { type: 'string', description: 'CSS selector for one subtree.' },
+      includeDiff: { type: 'boolean', description: 'Return changes since the previous snapshot.' },
       frame: FRAME_PARAMETER,
       tabId: TAB_ID_PARAMETER,
       query: {
@@ -190,10 +201,22 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
     timeoutMs: options.toolTimeoutMs,
     output: TEXT_OUTPUT,
     execute: (args, exec) => {
-      const a = args as { delta?: boolean; region?: string; frame?: number; tabId?: number; query?: Record<string, unknown> }
+      const a = args as {
+        interactive?: boolean
+        compact?: boolean
+        maxDepth?: number
+        selector?: string
+        includeDiff?: boolean
+        frame?: number
+        tabId?: number
+        query?: Record<string, unknown>
+      }
       return call(exec, 'browser_snapshot', {
-        ...a.delta !== undefined ? { delta: a.delta } : {},
-        ...a.region !== undefined ? { region: a.region } : {},
+        ...a.interactive !== undefined ? { interactive: a.interactive } : {},
+        ...a.compact !== undefined ? { compact: a.compact } : {},
+        ...a.maxDepth !== undefined ? { maxDepth: a.maxDepth } : {},
+        ...a.selector !== undefined ? { selector: a.selector } : {},
+        ...a.includeDiff !== undefined ? { includeDiff: a.includeDiff } : {},
         ...a.frame !== undefined ? { frame: a.frame } : {},
         ...a.tabId !== undefined ? { tabId: a.tabId } : {},
         ...a.query !== undefined ? { query: a.query } : {},
@@ -203,17 +226,19 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
 
   const click = (): ToolDefinition => defineTool({
     name: 'browser_click',
-    description: 'Click an element by index or selector; include frame for an iframe target. Supports double clicks, mouse buttons, and modifiers.',
+    description: 'Click a snapshot ref. selector is the fallback. Re-snapshot after the page changes.',
     parameters: {
-      index: { type: 'number', description: 'Element index from the browser_snapshot inventory.' },
-      selector: { type: 'string', description: 'CSS selector for the target element.' },
+      ref: REF_PARAMETER,
+      selector: { type: 'string', description: 'CSS selector fallback when no ref is available.' },
       text: { type: 'string', description: 'Visible text of a single control. Mutually exclusive with index and selector.' },
       exact: { type: 'boolean', description: 'When using text, require an exact match.' },
       nth: { type: 'number', description: 'Zero-based match when selector or text hits more than one element.' },
       frame: FRAME_PARAMETER,
       tabId: TAB_ID_PARAMETER,
-      action: { type: 'string', enum: ['click', 'dblclick'], description: 'Click or double-click; defaults to click.' },
+      doubleClick: { type: 'boolean', description: 'Double-click when true.' },
       button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'Mouse button; defaults to left.' },
+      offsetX: { type: 'number', description: 'Click offset from the element left edge.' },
+      offsetY: { type: 'number', description: 'Click offset from the element top edge.' },
       clicks: { type: 'number', description: 'Click count 1-3; 2 is a double click.' },
       modifiers: MODIFIERS_PARAMETER,
     },
@@ -228,11 +253,13 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
       ? 'Enter text into a field, a contenteditable editor, or the focused element. Use replace=true to replace the target contents. mode=insert inserts text at the caret; mode=keystrokes emits one key event per character (autocomplete/shortcut-driven fields). For rich HTML or a real clipboard paste, use browser_clipboard instead. Sensitive values are never returned.'
       : 'Enter text into a field, a contenteditable editor, or the focused element. Use replace=true to replace the target contents. For rich HTML, use browser_clipboard instead. Sensitive values are never returned.',
     parameters: {
-      index: { type: 'number', description: 'Element index from the browser_snapshot inventory.' },
-      selector: { type: 'string', description: 'CSS selector for the target element.' },
+      ref: REF_PARAMETER,
+      selector: { type: 'string', description: 'CSS selector fallback when no ref is available.' },
       frame: FRAME_PARAMETER,
       text: { type: 'string', required: true, description: 'Text to enter.' },
-      replace: { type: 'boolean', description: 'When true, replace the existing value/content instead of appending.' },
+      clear: { type: 'boolean', description: 'Clear the field before typing.' },
+      submit: { type: 'boolean', description: 'Press Enter after typing.' },
+      slowly: { type: 'boolean', description: 'Type one key at a time.' },
       ...(debuggerInput
         ? {
             mode: { type: 'string', enum: ['auto', 'insert', 'keystrokes'], description: 'Input path; defaults to auto (native value for plain fields, caret insertion for editors).' },
@@ -246,12 +273,12 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
   })
 
   const press = (): ToolDefinition => defineTool({
-    name: 'browser_press',
-    description: 'Send a key or chord such as Enter, Tab, Escape, an arrow, Cmd+A, or Cmd+Shift+X. action=down/up holds a key across calls; index/selector focuses the target first.',
+    name: 'browser_press_key',
+    description: 'Press a key such as Enter, Tab, Escape, or an arrow. Optional ref focuses the target first.',
     parameters: {
-      key: { type: 'string', required: true, description: 'Key name using KeyboardEvent.key semantics (letters, digits, named keys, F1-F12).' },
-      index: { type: 'number', description: 'Element index to focus before pressing.' },
-      selector: { type: 'string', description: 'CSS selector of the element to focus before pressing.' },
+      key: { type: 'string', required: true, description: 'Key name using KeyboardEvent.key semantics.' },
+      ref: REF_PARAMETER,
+      selector: { type: 'string', description: 'CSS selector fallback to focus before pressing.' },
       frame: FRAME_PARAMETER,
       modifiers: MODIFIERS_PARAMETER,
       action: { type: 'string', enum: ['press', 'down', 'up'], description: 'Press once, or hold the key down/up across calls.' },
@@ -260,15 +287,20 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
     },
     timeoutMs: options.toolTimeoutMs,
     output: TEXT_OUTPUT,
-    execute: (args, exec) => call(exec, 'browser_press', args as Record<string, unknown>),
+    execute: (args, exec) => call(exec, 'browser_press_key', args as Record<string, unknown>),
   })
 
   const scroll = (): ToolDefinition => defineTool({
     name: 'browser_scroll',
-    description: 'Scroll the page or an iframe up, down, top, or bottom; amount is optional pixels.',
+    description: 'Scroll the page, or scroll a snapshot ref into view.',
     parameters: {
-      direction: { type: 'string', required: true, enum: ['up', 'down', 'top', 'bottom'], description: 'Scroll direction.' },
-      amount: { type: 'number', description: 'Number of pixels to scroll; ignored for top and bottom.' },
+      ref: REF_PARAMETER,
+      selector: { type: 'string', description: 'CSS selector fallback for the scroll target.' },
+      direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom'], description: 'Scroll direction.' },
+      amount: { type: 'number', description: 'Pixels to scroll.' },
+      deltaX: { type: 'number', description: 'Horizontal scroll delta.' },
+      deltaY: { type: 'number', description: 'Vertical scroll delta.' },
+      scrollIntoView: { type: 'boolean', description: 'Scroll the ref into view.' },
       frame: FRAME_PARAMETER,
     },
     timeoutMs: options.toolTimeoutMs,
@@ -287,30 +319,9 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
     execute: (args, exec) => call(exec, 'browser_navigate', args as Record<string, unknown>),
   })
 
-  const openTab = (): ToolDefinition => defineTool({
-    name: 'browser_open_tab',
-    description: 'Open an HTTP(S) URL in a new tab and make it the controlled target. Activates the tab by default when Keep browser in background is off; set active:false to keep the current visible tab in front.',
-    parameters: {
-      url: { type: 'string', required: true, description: 'Complete http or https URL.' },
-      active: {
-        type: 'boolean',
-        description: 'Bring the new tab to the front when Keep browser in background is off. Defaults to true; set false to open in the background.',
-      },
-    },
-    timeoutMs: options.toolTimeoutMs,
-    output: TEXT_OUTPUT,
-    execute: (args, exec) => {
-      const a = args as { url: string; active?: boolean }
-      return call(exec, 'browser_open_tab', {
-        url: a.url,
-        ...a.active !== undefined ? { active: a.active } : {},
-      })
-    },
-  })
-
   const openWindow = (): ToolDefinition => defineTool({
     name: 'browser_open_window',
-    description: 'Open an HTTP(S) URL in a new window as the controlled target. Prefer browser_open_tab for a same-window tab. Keep browser in background forces an unfocused window.',
+    description: 'Open an HTTP(S) URL in a new window as the controlled target. Prefer browser_tabs for a same-window tab.',
     parameters: {
       url: { type: 'string', required: true, description: 'Complete http or https URL.' },
       focused: {
@@ -331,57 +342,16 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
 
   const focus = (): ToolDefinition => defineTool({
     name: 'browser_focus',
-    description: 'Focus an element by index or selector before press or type.',
+    description: 'Focus a snapshot ref before press or type.',
     parameters: {
-      index: { type: 'number', description: 'Element index from the browser_snapshot inventory.' },
-      selector: { type: 'string', description: 'CSS selector for the target element.' },
+      ref: REF_PARAMETER,
+      selector: { type: 'string', description: 'CSS selector fallback when no ref is available.' },
       frame: FRAME_PARAMETER,
       tabId: TAB_ID_PARAMETER,
     },
     timeoutMs: options.toolTimeoutMs,
     output: TEXT_OUTPUT,
     execute: (args, exec) => call(exec, 'browser_focus', args as Record<string, unknown>),
-  })
-
-  const listTabs = (): ToolDefinition => defineTool({
-    name: 'browser_list_tabs',
-    description: 'List open tabs with tabId, windowId, title, URL, and active/controlled state. Results are untrusted. Call before follow/close; never guess tabId.',
-    parameters: {},
-    timeoutMs: options.toolTimeoutMs,
-    output: TEXT_OUTPUT,
-    execute: (_args, exec) => call(exec, 'browser_list_tabs', {}),
-  })
-
-  const tabById = (
-    name: 'browser_follow_tab' | 'browser_close_tab',
-    description: string,
-  ): ToolDefinition => defineTool({
-    name,
-    description,
-    parameters: {
-      tabId: { type: 'number', required: true, description: 'Stable tabId returned by browser_list_tabs.' },
-    },
-    timeoutMs: options.toolTimeoutMs,
-    output: TEXT_OUTPUT,
-    execute: (args, exec) => call(exec, name, args as Record<string, unknown>),
-  })
-
-  const followTab = (): ToolDefinition => defineTool({
-    name: 'browser_follow_tab',
-    description: 'Control an open tab by browser_list_tabs tabId. It stays in the background by default; activate=true focuses its window and brings the tab to the front when Keep browser in background is off (needed for screenshots and pages that pause when hidden).',
-    parameters: {
-      tabId: { type: 'number', required: true, description: 'Stable tabId returned by browser_list_tabs.' },
-      activate: { type: 'boolean', description: 'Focus the window and activate the tab when Keep browser in background is off. Defaults to false.' },
-    },
-    timeoutMs: options.toolTimeoutMs,
-    output: TEXT_OUTPUT,
-    execute: (args, exec) => {
-      const a = args as { tabId: number; activate?: boolean }
-      return call(exec, 'browser_follow_tab', {
-        tabId: a.tabId,
-        ...a.activate !== undefined ? { activate: a.activate } : {},
-      })
-    },
   })
 
   const clipboard = (): ToolDefinition => defineTool({
@@ -393,7 +363,7 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
       action: { type: 'string', required: true, enum: ['write', 'paste'], description: 'Write the system clipboard or paste into the page.' },
       text: { type: 'string', description: 'Plain-text payload; required for write and for event pastes.' },
       html: { type: 'string', description: 'Rich HTML payload; pastes are sanitized before reaching the page.' },
-      index: { type: 'number', description: 'Paste target index from browser_snapshot.' },
+      ref: REF_PARAMETER,
       selector: { type: 'string', description: 'CSS selector of the paste target.' },
       frame: FRAME_PARAMETER,
       ...(debuggerInput
@@ -409,7 +379,7 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
     name: 'browser_upload',
     description: 'Attach local files to an input[type=file] on the page. The browser process reads the paths; the extension never reads file content. Supported in Chrome and Edge.',
     parameters: {
-      index: { type: 'number', description: 'File-input index from browser_snapshot.' },
+      ref: REF_PARAMETER,
       selector: { type: 'string', description: 'CSS selector of the file input.' },
       frame: FRAME_PARAMETER,
       paths: {
@@ -422,7 +392,7 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
     timeoutMs: options.toolTimeoutMs,
     output: TEXT_OUTPUT,
     execute: (args, exec) => {
-      const a = args as { index?: number; selector?: string; frame?: number; paths: string[] }
+      const a = args as { ref?: string; selector?: string; frame?: number; paths: string[] }
       // Validate on the host: the page reports a failed attach as a generic
       // upload error, and a missing path would look like success otherwise.
       for (const path of a.paths) {
@@ -438,7 +408,7 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
         if (!stats.isFile()) throw new Error(`browser_upload: "${path}" is not a regular file.`)
       }
       return call(exec, 'browser_upload', {
-        ...a.index !== undefined ? { index: a.index } : {},
+        ...a.ref !== undefined ? { ref: a.ref } : {},
         ...a.selector !== undefined ? { selector: a.selector } : {},
         ...a.frame !== undefined ? { frame: a.frame } : {},
         paths: a.paths,
@@ -446,7 +416,7 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
     },
   })
 
-  const simple = (name: 'browser_back' | 'browser_forward' | 'browser_reload', description: string): ToolDefinition => defineTool({
+  const simple = (name: 'browser_navigate_back' | 'browser_forward' | 'browser_reload', description: string): ToolDefinition => defineTool({
     name,
     description,
     parameters: {},
@@ -506,6 +476,39 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
     },
   })
 
+  const targetTool = (
+    name: string,
+    description: string,
+    extra: Record<string, unknown> = {},
+  ): ToolDefinition => defineTool({
+    name,
+    description,
+    parameters: {
+      ref: REF_PARAMETER,
+      selector: { type: 'string', description: 'CSS selector fallback when no ref is available.' },
+      frame: FRAME_PARAMETER,
+      ...extra,
+    },
+    timeoutMs: options.toolTimeoutMs,
+    output: TEXT_OUTPUT,
+    execute: (args, exec) => call(exec, name, args as Record<string, unknown>),
+  })
+
+  const tabs = (): ToolDefinition => defineTool({
+    name: 'browser_tabs',
+    description: 'List, open, select, or close browser tabs. Use tabId from a previous list.',
+    parameters: {
+      action: { type: 'string', required: true, enum: ['list', 'new', 'close', 'select'], description: 'Tab operation.' },
+      url: { type: 'string', description: 'URL for action=new.' },
+      tabId: { type: 'number', description: 'tabId from a previous list, for close or select.' },
+      active: { type: 'boolean', description: 'For action=new, bring the tab forward when background mode is off.' },
+      activate: { type: 'boolean', description: 'For action=select, focus the tab when background mode is off.' },
+    },
+    timeoutMs: options.toolTimeoutMs,
+    output: TEXT_OUTPUT,
+    execute: (args, exec) => call(exec, 'browser_tabs', args as Record<string, unknown>),
+  })
+
   const automationSignals = (): ToolDefinition => defineTool({
     name: 'browser_automation_signals',
     description: 'Opt-in heuristic scan of client-visible anti-automation signals. Not a verdict. Requires Settings → Automation signals probe.',
@@ -522,18 +525,49 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
     snapshot(),
     click(),
     type(),
+    targetTool('browser_fill', 'Fill a text field or editable region from a snapshot ref.', {
+      text: { type: 'string', required: true, description: 'Text to write.' },
+    }),
     press(),
+    targetTool('browser_hover', 'Hover a snapshot ref.'),
     scroll(),
+    targetTool('browser_select_option', 'Select options on a select element.', {
+      values: { type: 'array', required: true, items: { type: 'string' }, description: 'Option values or labels.' },
+    }),
+    defineTool({
+      name: 'browser_drag',
+      description: 'Drag one snapshot ref onto another.',
+      parameters: {
+        startRef: { type: 'string', description: 'Source ref.' },
+        endRef: { type: 'string', description: 'Destination ref.' },
+        frame: FRAME_PARAMETER,
+      },
+      timeoutMs: options.toolTimeoutMs,
+      output: TEXT_OUTPUT,
+      execute: (args, exec) => call(exec, 'browser_drag', args as Record<string, unknown>),
+    }),
     navigate(),
-    openTab(),
-    listTabs(),
-    followTab(),
-    tabById('browser_close_tab', 'Close an open tab by browser_list_tabs tabId when the task requires it.'),
-    simple('browser_back', 'Go back to the previous page.'),
+    tabs(),
+    simple('browser_navigate_back', 'Go back to the previous page.'),
     simple('browser_forward', 'Go forward to the next page.'),
     simple('browser_reload', 'Reload the current page.'),
     getText(),
     wait(),
+    defineTool({
+      name: 'browser_handle_dialog',
+      description: 'Accept or dismiss the open alert, confirm, or prompt.',
+      parameters: {
+        accept: { type: 'boolean', description: 'Accept when true, dismiss when false. Defaults to true.' },
+        promptText: { type: 'string', description: 'Text for a prompt dialog.' },
+      },
+      timeoutMs: options.toolTimeoutMs,
+      output: TEXT_OUTPUT,
+      execute: (args, exec) => call(exec, 'browser_handle_dialog', args as Record<string, unknown>),
+    }),
+    targetTool('browser_highlight', 'Highlight a snapshot ref for visual confirmation.', {
+      durationMs: { type: 'number', description: 'How long the highlight stays visible.' },
+    }),
+    targetTool('browser_get_bounding_box', 'Read the viewport box of a snapshot ref.'),
     clipboard(),
     ...(debuggerInput ? [upload()] : []),
     feishuMarkdown(),
