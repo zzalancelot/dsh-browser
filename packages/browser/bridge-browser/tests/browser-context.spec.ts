@@ -23,32 +23,18 @@ describe('browser page context', () => {
         text: expect.stringContaining('Page: Example'),
       }],
     })
+    expect(message.content).toEqual([{ type: 'text', text: 'User followed this tab.\n\nPage: Example' }])
+  })
+
+  it('uses the caller preamble when the user named a page to read', () => {
+    const message = createBrowserSnapshotMessage(
+      'Page: Named',
+      'The user asked to read this browser page: Docs (https://example.com/docs).',
+    )
     expect(message.content).toEqual([{
       type: 'text',
-      text: expect.stringContaining('User followed this tab'),
+      text: 'The user asked to read this browser page: Docs (https://example.com/docs).\n\nPage: Named',
     }])
-    expect(message.content[0].text).toContain('Reuse this browser_snapshot and its indices')
-    expect(message.content[0].text).toContain('unless context is missing')
-  })
-
-  it('uses the caller preamble when the user named a page to read', () => {
-    const message = createBrowserSnapshotMessage(
-      'Page: Named',
-      'The user asked to read this browser page: Docs (https://example.com/docs).',
-    )
-    expect(message.content[0].text).toContain('The user asked to read this browser page: Docs')
-    expect(message.content[0].text).toContain('Page: Named')
-    expect(message.content[0].text).not.toContain('chose to follow')
-  })
-
-  it('uses the caller preamble when the user named a page to read', () => {
-    const message = createBrowserSnapshotMessage(
-      'Page: Named',
-      'The user asked to read this browser page: Docs (https://example.com/docs).',
-    )
-    expect(message.content[0].text).toContain('The user asked to read this browser page: Docs')
-    expect(message.content[0].text).toContain('Page: Named')
-    expect(message.content[0].text).not.toContain('chose to follow')
   })
 
   it('injects immediately when the Agent is live', () => {

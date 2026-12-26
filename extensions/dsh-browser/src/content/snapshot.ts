@@ -429,7 +429,7 @@ function renderItem(item: InventoryItem, frameId: number): string {
   const state = [
     item.disabled === true ? 'disabled' : undefined,
     item.checked === undefined ? undefined : item.checked ? 'checked' : 'unchecked',
-    item.inViewport ? undefined : 'outside viewport',
+    item.inViewport ? undefined : 'offscreen',
   ].filter((value) => value !== undefined).join('/')
   const stateText = state === '' ? '' : ` [${state}]`
   const hrefText = item.href !== undefined ? ` → ${item.href}` : ''
@@ -438,15 +438,32 @@ function renderItem(item: InventoryItem, frameId: number): string {
     : item.source === 'heuristic'
       ? (item.depth !== undefined && item.depth > 1 ? ` [heuristic/depth=${item.depth}]` : ' [heuristic]')
       : ''
-  return `  [${item.index}] ${item.role} "${item.name}" [ref=${formatElementRef(item.index, frameId)}]${stateText}${discovery}${hrefText}`
+  return `[${item.index}] ${item.role} "${item.name}" [ref=${formatElementRef(item.index, frameId)}]${stateText}${discovery}${hrefText}`
 }
 
-function renderForm(form: FormFieldView, includeIdentity: boolean, frameId: number): string {
-  const identity = includeIdentity ? `${form.label} (${form.kind}) ` : ''
+/** Emit a field once, even when the form and inventory budgets overlap. */
+function appendControls(lines: string[], items: InventoryItem[], forms: FormFieldView[], frameId: number, delta: boolean): void {
+  const fields = new Map(forms.map(form => [form.index, form]))
+  if (items.length) lines.push('', delta ? 'Changed interactive elements:' : 'Interactive elements:')
+  for (const item of items) {
+    const field = fields.get(item.index)
+    const row = renderItem(item, frameId)
+    lines.push(field ? row + fieldState(field, item.checked) : row)
+    fields.delete(item.index)
+  }
+  // Forms have their own limit and DOM order. A field can be missing from
+  // the viewport-prioritized inventory and still needs its own identity.
+  if (fields.size) lines.push('', delta ? 'Changed form fields:' : 'Form fields:')
+  for (const field of fields.values()) {
+    lines.push(`[${field.index}] [ref=${formatElementRef(field.index, frameId)}] ${field.label} (${field.kind})${fieldState(field)}`)
+  }
+}
+
+function fieldState(form: FormFieldView, shownChecked?: boolean): string {
   const state = form.checked === undefined
-    ? `value="${form.masked ? '••••' : form.value}"`
-    : `checked=${String(form.checked)}`
-  return `  [${form.index}] [ref=${formatElementRef(form.index, frameId)}] ${identity}${state}${form.required === true ? ' required' : ''}${form.hidden === true ? ' hidden' : ''}`
+    ? ` value="${form.masked ? '••••' : form.value}"`
+    : form.checked === shownChecked ? '' : ` checked=${String(form.checked)}`
+  return state + (form.required ? ' required' : '') + (form.hidden ? ' hidden' : '')
 }
 
 function appendTruncationNotes(lines: string[], view: SnapshotView): void {
@@ -475,17 +492,7 @@ export function renderSnapshot(view: SnapshotView, delta: boolean, maxChars: num
         lines.push(view.main)
       }
     }
-    if (changedItems.length > 0) {
-      lines.push('')
-      lines.push('Changed interactive elements:')
-      for (const item of changedItems) lines.push(renderItem(item, view.frameId))
-    }
-    if (changedForms.length > 0) {
-      lines.push('')
-      lines.push('Changed form fields:')
-      const renderedItems = new Set(changedItems.map((item) => item.index))
-      for (const form of changedForms) lines.push(renderForm(form, !renderedItems.has(form.index), view.frameId))
-    }
+    appendControls(lines, changedItems, changedForms, view.frameId, true)
     if (view.removed.length > 0) {
       lines.push(`Removed elements: ${view.removed.map((id) => formatElementRef(id, view.frameId)).join(', ')}`)
     }
@@ -501,19 +508,7 @@ export function renderSnapshot(view: SnapshotView, delta: boolean, maxChars: num
     lines.push('Main content:')
     lines.push(view.main)
   }
-  if (view.items.length > 0) {
-    lines.push('')
-    lines.push('Interactive elements:')
-    for (const item of view.items) lines.push(renderItem(item, view.frameId))
-  }
-  if (view.forms.length > 0) {
-    lines.push('')
-    lines.push('Form fields:')
-    const renderedItems = new Set(view.items.map((item) => item.index))
-    for (const form of view.forms) {
-      lines.push(renderForm(form, !renderedItems.has(form.index), view.frameId))
-    }
-  }
+  appendControls(lines, view.items, view.forms, view.frameId, false)
   appendTruncationNotes(lines, view)
   return capRendered(lines.join('\n'), maxChars)
 }
