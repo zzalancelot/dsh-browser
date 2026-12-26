@@ -1,9 +1,8 @@
 /**
  * Browser half of `@yuxianglin/dsh-bridge-browser`.
  *
- * When the host plugin is active, this client registers Plugins-page config
- * (bundle + row) that show the pasteable bridge WebSocket URL and (on the host)
- * the bearer token for remote Chrome / Firefox extension clients.
+ * When the host plugin is active, this client registers a General-settings row
+ * that shows the pasteable bridge WebSocket URL for the Chrome extension.
  */
 window.__ModuleLoader__.load({
   id: '@yuxianglin/dsh-bridge-browser',
@@ -24,13 +23,13 @@ window.__ModuleLoader__.load({
 
     const dictionaries = {
       zh: {
-        'settings.summary': '桥地址与 Token',
         'bridgeAddress.title': '浏览器桥地址',
         'bridgeAddress.help': '粘贴到 Chrome 扩展「桥地址」设置；本机一般无需 Token。',
         'bridgeAddress.copy': '复制',
         'bridgeAddress.copied': '已复制',
         'bridgeAddress.loading': '正在读取…',
         'bridgeAddress.unavailable': '暂时无法读取桥地址',
+        'settings.summary': '桥地址与 Token',
         'bridgeToken.title': '浏览器桥 Token',
         'bridgeToken.help': '局域网 / Firefox 扩展需要填写；本机回环一般可留空。复制后粘贴到扩展「Token」设置。',
         'bridgeToken.copy': '复制',
@@ -47,13 +46,13 @@ window.__ModuleLoader__.load({
         'updateCheck.openCompare': '查看变更',
       },
       en: {
-        'settings.summary': 'Bridge address and token',
         'bridgeAddress.title': 'Browser bridge address',
         'bridgeAddress.help': 'Paste into the Chrome extension Bridge address setting. Loopback needs no token.',
         'bridgeAddress.copy': 'Copy',
         'bridgeAddress.copied': 'Copied',
         'bridgeAddress.loading': 'Loading…',
         'bridgeAddress.unavailable': 'Bridge address unavailable',
+        'settings.summary': 'Bridge address and token',
         'bridgeToken.title': 'Browser bridge token',
         'bridgeToken.help': 'Required for LAN / Firefox clients. Loopback usually needs none. Copy into the extension Token setting.',
         'bridgeToken.copy': 'Copy',
@@ -97,6 +96,10 @@ window.__ModuleLoader__.load({
       }
     }
 
+    async function resolveBridgeWsUrl(location) {
+      return (await resolveBridgeConfig(location)).wsUrl
+    }
+
     function installStyle() {
       if (typeof document === 'undefined') return () => {}
       if (document.querySelector(`style[data-plugin-css=${JSON.stringify(STYLE_ID)}]`) !== null) {
@@ -106,9 +109,7 @@ window.__ModuleLoader__.load({
       style.dataset.plugin = '@yuxianglin/dsh-bridge-browser'
       style.dataset.pluginCss = STYLE_ID
       style.textContent = [
-        '.dshBridgePluginSettings{display:flex;flex-direction:column;gap:0;min-width:0}',
         '.dshBridgeAddressRow{border-bottom:1px solid var(--dsw-alias-border-l2);display:flex;flex-direction:column;gap:8px;padding:16px 0}',
-        '.dshBridgePluginSettings .dshBridgeAddressRow:last-child{border-bottom:none}',
         '.dshBridgeAddressTitle{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:400;line-height:22px}',
         '.dshBridgeAddressHelp{color:var(--dsw-alias-label-tertiary);font-size:12px;font-weight:400;line-height:18px}',
         '.dshBridgeAddressBody{display:flex;align-items:center;gap:8px;min-width:0}',
@@ -116,6 +117,8 @@ window.__ModuleLoader__.load({
         '.dshBridgeAddressCopy{flex:none;height:32px;padding:0 12px;border:none;border-radius:16px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;cursor:pointer}',
         '.dshBridgeAddressCopy:hover{background:var(--dsw-alias-interactive-bg-hover)}',
         '.dshBridgeAddressCopy:disabled{cursor:default;opacity:0.6}',
+        '.dshBridgePluginSettings{display:flex;flex-direction:column;gap:0;min-width:0}',
+        '.dshBridgePluginSettings .dshBridgeAddressRow:last-child{border-bottom:none}',
         '.dshBridgeUpdateCheck{margin-top:0;padding:0}',
         '.dshBridgeUpdateCheckRow{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l2);min-width:0}',
         '.dshBridgeUpdateCheckLabel{color:var(--dsw-alias-label-secondary);font-size:14px;font-weight:400;line-height:22px;flex:none}',
@@ -132,6 +135,84 @@ window.__ModuleLoader__.load({
       document.head.append(style)
       return () => style.remove()
     }
+
+    function BridgeAddressRow({ t }) {
+      const [address, setAddress] = React.useState('')
+      const [status, setStatus] = React.useState('loading')
+      const [copied, setCopied] = React.useState(false)
+
+      React.useEffect(() => {
+        let cancelled = false
+        void resolveBridgeWsUrl(window.location).then((url) => {
+          if (cancelled) return
+          setAddress(url)
+          setStatus('ready')
+        }).catch(() => {
+          if (cancelled) return
+          setStatus('error')
+        })
+        return () => { cancelled = true }
+      }, [])
+
+      React.useEffect(() => {
+        if (!copied) return undefined
+        const timer = window.setTimeout(() => setCopied(false), 1_500)
+        return () => window.clearTimeout(timer)
+      }, [copied])
+
+      const onCopy = React.useCallback(async () => {
+        if (address === '') return
+        try {
+          await navigator.clipboard.writeText(address)
+          setCopied(true)
+        } catch {
+          const selection = window.getSelection()
+          const node = document.querySelector('.dshBridgeAddressValue')
+          if (selection !== null && node instanceof HTMLElement) {
+            const range = document.createRange()
+            range.selectNodeContents(node)
+            selection.removeAllRanges()
+            selection.addRange(range)
+          }
+        }
+      }, [address])
+
+      const value = status === 'loading'
+        ? t('bridgeAddress.loading')
+        : status === 'error'
+          ? t('bridgeAddress.unavailable')
+          : address
+
+      return React.createElement(
+        'div',
+        { className: 'dshBridgeAddressRow' },
+        React.createElement('div', { className: 'dshBridgeAddressTitle' }, t('bridgeAddress.title')),
+        React.createElement('p', { className: 'dshBridgeAddressHelp' }, t('bridgeAddress.help')),
+        React.createElement(
+          'div',
+          { className: 'dshBridgeAddressBody' },
+          React.createElement(
+            'code',
+            {
+              className: 'dshBridgeAddressValue',
+              title: address || undefined,
+            },
+            value,
+          ),
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              className: 'dshBridgeAddressCopy',
+              disabled: status !== 'ready' || address === '',
+              onClick: () => { void onCopy() },
+            },
+            copied ? t('bridgeAddress.copied') : t('bridgeAddress.copy'),
+          ),
+        ),
+      )
+    }
+
 
     function useCopiedFlag() {
       const [copied, setCopied] = React.useState(false)
@@ -158,67 +239,6 @@ window.__ModuleLoader__.load({
         }
         return false
       }
-    }
-
-    function BridgeAddressRow({ t }) {
-      const [address, setAddress] = React.useState('')
-      const [status, setStatus] = React.useState('loading')
-      const [copied, setCopied] = useCopiedFlag()
-
-      React.useEffect(() => {
-        let cancelled = false
-        void resolveBridgeConfig(window.location).then((config) => {
-          if (cancelled) return
-          setAddress(config.wsUrl)
-          setStatus('ready')
-        }).catch(() => {
-          if (cancelled) return
-          setStatus('error')
-        })
-        return () => { cancelled = true }
-      }, [])
-
-      const onCopy = React.useCallback(async () => {
-        if (address === '') return
-        const ok = await copyText(address, '.dshBridgeAddressValue[data-kind="address"]')
-        if (ok) setCopied(true)
-      }, [address, setCopied])
-
-      const value = status === 'loading'
-        ? t('bridgeAddress.loading')
-        : status === 'error'
-          ? t('bridgeAddress.unavailable')
-          : address
-
-      return React.createElement(
-        'div',
-        { className: 'dshBridgeAddressRow' },
-        React.createElement('div', { className: 'dshBridgeAddressTitle' }, t('bridgeAddress.title')),
-        React.createElement('p', { className: 'dshBridgeAddressHelp' }, t('bridgeAddress.help')),
-        React.createElement(
-          'div',
-          { className: 'dshBridgeAddressBody' },
-          React.createElement(
-            'code',
-            {
-              className: 'dshBridgeAddressValue',
-              'data-kind': 'address',
-              title: address || undefined,
-            },
-            value,
-          ),
-          React.createElement(
-            'button',
-            {
-              type: 'button',
-              className: 'dshBridgeAddressCopy',
-              disabled: status !== 'ready' || address === '',
-              onClick: () => { void onCopy() },
-            },
-            copied ? t('bridgeAddress.copied') : t('bridgeAddress.copy'),
-          ),
-        ),
-      )
     }
 
     function BridgeTokenRow({ t }) {
@@ -513,19 +533,28 @@ window.__ModuleLoader__.load({
         () => ctx.locale.register(LOCALE_NS, dictionaries),
         'bridge-browser: settings dictionaries',
       )
-      // Bundle detail page (between description and component rows).
+      ctx.slots.inject('settings.general.item', () => ctx.slots.register({
+        name: 'settings.general.item',
+        id: 'bridge-browser-address',
+        order: 100,
+        locale: LOCALE_NS,
+      }, BridgeAddressRow))
+      ctx.slots.inject('settings.general.item', () => ctx.slots.register({
+        name: 'settings.general.item',
+        id: 'bridge-browser-token',
+        order: 101,
+        locale: LOCALE_NS,
+      }, BridgeTokenRow))
       ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
         name: 'plugins.bundle.config',
         key: PACKAGE_NAME,
         locale: LOCALE_NS,
       }, BridgePluginSettings))
-      // Row detail / configure control (`cordis.patch.yml` row id).
       ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
         name: 'plugins.row.config',
         key: `${PACKAGE_NAME}#${ROW_ID}`,
         locale: LOCALE_NS,
       }, BridgePluginSettings))
-      // Below Source info on the bundle detail page.
       ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({
         name: 'plugins.detail.section',
         id: 'bridge-browser-update-check',

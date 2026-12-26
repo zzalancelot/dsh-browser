@@ -125,10 +125,12 @@ describe('Feishu table grid', () => {
   })
 })
 
-describe('browser_feishu_table action', () => {
+describe('browser_feishu table action', () => {
   it('reads the first table as Markdown', async () => {
     mountDoc([['cell-r1cA', ''], ['', '']])
-    const result = await runAction('browser_feishu_table', { action: 'read' }, { ids: emptyIds(), budget: BUDGET })
+    const result = await runAction('browser_feishu', { action: 'read_table' }, { ids: emptyIds(), budget: BUDGET })
+    const legacy = await runAction('browser_feishu_table', { action: 'read' }, { ids: emptyIds(), budget: BUDGET })
+    expect(legacy.text).toContain('cell-r1cA')
     expect(result.text).toContain('cell-r1cA')
   })
 
@@ -143,7 +145,7 @@ describe('browser_feishu_table action', () => {
       event.preventDefault()
     })
     const result = await runAction(
-      'browser_feishu_table',
+      'browser_feishu',
       { action: 'set_cell', row: 1, column: 1, text: 'cell-r1c1' },
       { ids: emptyIds(), budget: BUDGET },
     )
@@ -158,8 +160,8 @@ describe('browser_feishu_table action', () => {
     editor.id = 'cell-editor'
     acceptCellPaste(editor)
     await runAction(
-      'browser_fill',
-      { selector: '#cell-editor', text: 'filled-cell' },
+      'browser_type',
+      { selector: '#cell-editor', text: 'filled-cell', replace: true },
       { ids: emptyIds(), budget: BUDGET },
     )
     expect(editor.textContent).toBe('filled-cell')
@@ -169,7 +171,7 @@ describe('browser_feishu_table action', () => {
     const block = mountDoc([['A', 'B'], ['C', 'D']])
     acceptTablePaste(block)
     const result = await runAction(
-      'browser_feishu_table',
+      'browser_feishu',
       { action: 'insert_row', row: 2, position: 'after' },
       { ids: emptyIds(), budget: BUDGET },
     )
@@ -188,7 +190,7 @@ describe('browser_feishu_table action', () => {
     })
     document.body.append(button)
     const result = await runAction(
-      'browser_feishu_table',
+      'browser_feishu',
       { action: 'insert_row' },
       { ids: emptyIds(), budget: BUDGET },
     )
@@ -200,7 +202,7 @@ describe('browser_feishu_table action', () => {
     const block = mountDoc([['A', 'B', 'C'], ['D', 'E', 'F']])
     acceptTablePaste(block)
     await runAction(
-      'browser_feishu_table',
+      'browser_feishu',
       { action: 'delete_column', column: 2 },
       { ids: emptyIds(), budget: BUDGET },
     )
@@ -212,9 +214,33 @@ describe('browser_feishu_table action', () => {
   it('keeps the last row', async () => {
     mountDoc([['only', '']])
     await expect(runAction(
-      'browser_feishu_table',
+      'browser_feishu',
       { action: 'delete_row', row: 1 },
       { ids: emptyIds(), budget: BUDGET },
     )).rejects.toMatchObject({ code: 'bad-args' })
+  })
+
+  it('runs dispatchPageWorldPointer as a self-contained MAIN-world function', async () => {
+    const { dispatchPageWorldPointer } = await import('../src/content/page-pointer.ts')
+    const standalone = new Function(`return (${dispatchPageWorldPointer.toString()})`)() as typeof dispatchPageWorldPointer
+    const btn = document.createElement('button')
+    btn.setAttribute('data-dsh-pointer', 'abc123')
+    let clicked = 0
+    btn.addEventListener('click', () => { clicked += 1 })
+    document.body.append(btn)
+    expect(standalone('abc123', 0, 1, false, false, false, false, 5, 5)).toBe(true)
+    expect(clicked).toBe(1)
+  })
+
+  it('does not match insert-above or insert-left controls for after insertions', async () => {
+    const { feishuTableCommandPattern } = await import('../src/content/feishu-table.ts')
+    const rowAfter = feishuTableCommandPattern({ action: 'insert_row', table: 1, row: 1, column: 1, position: 'after', text: '' })!
+    const colAfter = feishuTableCommandPattern({ action: 'insert_column', table: 1, row: 1, column: 1, position: 'after', text: '' })!
+    expect(rowAfter.test('在上方插入行')).toBe(false)
+    expect(rowAfter.test('Insert row above')).toBe(false)
+    expect(rowAfter.test('在下方插入行')).toBe(true)
+    expect(colAfter.test('在左侧插入列')).toBe(false)
+    expect(colAfter.test('Insert column left')).toBe(false)
+    expect(colAfter.test('在右侧插入列')).toBe(true)
   })
 })

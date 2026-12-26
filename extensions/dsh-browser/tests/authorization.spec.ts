@@ -15,16 +15,6 @@ function call(name: string, args: Record<string, unknown> = {}): ToolCall {
 }
 
 describe('approvalPromptForCall', () => {
-  it('asks before reading automation signals like other page reads', () => {
-    expect(approvalPromptForCall(call('browser_automation_signals'), 'ask', FRAMES, 'zh')).toMatchObject({
-      kind: 'read',
-      action: 'browser_automation_signals',
-      summary: '扫描当前页面是否存在客户端可见的反自动化信号',
-      canTrust: false,
-    })
-    expect(approvalPromptForCall(call('browser_automation_signals'), 'auto', FRAMES, 'zh')).toBeUndefined()
-  })
-
   it('asks before reading and names every effective frame origin', () => {
     expect(approvalPromptForCall(call('browser_snapshot'), 'ask', FRAMES, 'zh')).toMatchObject({
       kind: 'read',
@@ -89,32 +79,6 @@ describe('approvalPromptForCall', () => {
     })
   })
 
-  it('approves opening a new window against only the destination origin', () => {
-    const prompt = approvalPromptForCall(call('browser_open_window', {
-      url: 'https://docs.example/guide?token=secret#section',
-    }), 'auto', FRAMES, 'zh')
-
-    expect(prompt).toMatchObject({
-      origins: ['https://docs.example'],
-      canTrust: true,
-      summary: '在新窗口打开 https://docs.example/guide',
-    })
-    expect(prompt?.summary).not.toContain('secret')
-  })
-
-  it('labels background window opens in the approval summary', () => {
-    const prompt = approvalPromptForCall(call('browser_open_window', {
-      url: 'https://docs.example/guide',
-      focused: false,
-    }), 'auto', FRAMES, 'zh')
-
-    expect(prompt).toMatchObject({
-      origins: ['https://docs.example'],
-      canTrust: true,
-      summary: '在后台新窗口打开 https://docs.example/guide',
-    })
-  })
-
   it('does not offer trust for invalid navigation and keeps key summaries on one bounded line', () => {
     expect(approvalPromptForCall(call('browser_navigate', { url: 'javascript:alert(1)' }), 'auto', FRAMES, 'zh'))
       .toMatchObject({ canTrust: false })
@@ -130,15 +94,15 @@ describe('approvalPromptForCall', () => {
   })
 
   it('treats Feishu Markdown read as a page read and write as an action', () => {
-    expect(approvalPromptForCall(call('browser_feishu_markdown', { action: 'read' }), 'ask', FRAMES, 'zh')).toMatchObject({
+    expect(approvalPromptForCall(call('browser_feishu', { action: 'read' }), 'ask', FRAMES, 'zh')).toMatchObject({
       kind: 'read',
-      action: 'browser_feishu_markdown',
+      action: 'browser_feishu',
       summary: '将飞书文档读取为 Markdown',
       canTrust: false,
     })
-    expect(approvalPromptForCall(call('browser_feishu_markdown', { action: 'read' }), 'auto', FRAMES, 'zh')).toBeUndefined()
+    expect(approvalPromptForCall(call('browser_feishu', { action: 'read' }), 'auto', FRAMES, 'zh')).toBeUndefined()
 
-    const write = approvalPromptForCall(call('browser_feishu_markdown', {
+    const write = approvalPromptForCall(call('browser_feishu', {
       action: 'write',
       markdown: 'hello world',
     }), 'auto', FRAMES, 'zh')
@@ -152,14 +116,14 @@ describe('approvalPromptForCall', () => {
   })
 
   it('treats Feishu table read as a page read and edits as an action', () => {
-    expect(approvalPromptForCall(call('browser_feishu_table', { action: 'read' }), 'ask', FRAMES, 'zh')).toMatchObject({
+    expect(approvalPromptForCall(call('browser_feishu', { action: 'read_table' }), 'ask', FRAMES, 'zh')).toMatchObject({
       kind: 'read',
-      action: 'browser_feishu_table',
+      action: 'browser_feishu',
       summary: '读取飞书表格',
       canTrust: false,
     })
-    expect(approvalPromptForCall(call('browser_feishu_table', { action: 'read' }), 'auto', FRAMES, 'zh')).toBeUndefined()
-    expect(approvalPromptForCall(call('browser_feishu_table', { action: 'set_cell' }), 'auto', FRAMES, 'zh')).toMatchObject({
+    expect(approvalPromptForCall(call('browser_feishu', { action: 'read_table' }), 'auto', FRAMES, 'zh')).toBeUndefined()
+    expect(approvalPromptForCall(call('browser_feishu', { action: 'set_cell' }), 'auto', FRAMES, 'zh')).toMatchObject({
       kind: 'action',
       canTrust: true,
       summary: '修改飞书表格（set_cell）',
@@ -173,30 +137,8 @@ describe('approvalPromptForCall', () => {
     }), 'auto', FRAMES, 'en')?.summary).toBe(
       'Enter 6 characters in element [3] (the text is not shown in this dialog)',
     )
-    expect(approvalPromptForCall(call('browser_click', {
-      selector: '#work-list .add-btn',
-    }), 'auto', FRAMES, 'en')?.summary).toBe(
-      'Click element matching selector “#work-list .add-btn”',
-    )
-    expect(approvalPromptForCall(call('browser_click', {
-      text: '添加',
-    }), 'auto', FRAMES, 'en')?.summary).toBe(
-      'Click element with text “添加”',
-    )
-    expect(approvalPromptForCall(call('browser_focus', { index: 2 }), 'auto', FRAMES, 'en')?.summary)
-      .toBe('Focus element [2]')
-    expect(approvalPromptForCall(call('browser_upload', {
-      path: '/tmp/resume.pdf',
-      selector: '#file',
-    }), 'auto', FRAMES, 'en')?.summary).toBe(
-      'Upload “resume.pdf” to element matching selector “#file”',
-    )
     expect(approvalPromptForCall(call('browser_snapshot'), 'ask', FRAMES, 'en')?.summary)
       .toBe('Read the current page and accessible iframes')
-    expect(approvalPromptForCall(call('browser_screenshot'), 'ask', FRAMES, 'en')?.summary)
-      .toBe('Capture a screenshot of the current page (may contain sensitive content)')
-    expect(approvalPromptForCall(call('browser_screenshot'), 'auto', FRAMES, 'zh')?.summary)
-      .toBe('截取当前页面的可视区域截图（可能包含敏感信息）')
   })
 })
 

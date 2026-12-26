@@ -10,7 +10,7 @@
 
 `dsh` 是由 DeepSeek AI 开发的开源、插件化 agent harness（智能体框架）。本仓库将配套的浏览器桥插件与 Chrome/Edge/Firefox MV3 扩展组成一个独立的 pnpm workspace。
 
-实验分支 `experiment/browser-use-align` 把页面呈现为带稳定 ref 的可访问性快照。动作使用这些 ref，截图只用于观察。日常安装仍走 `maintain`。宿主声明图片能力时，侧栏也可发送 PNG、JPEG、WebP 和 GIF 附件。
+页面会转换为结构化文本和带编号的交互元素清单，每个控件同时保留稳定的 ref，例如 `e12`。工具通过 ref、编号或选择器定位元素；`browser_screenshot` 经批准后截取受控标签页的可视区域。宿主声明图片能力时，侧栏也可发送 PNG、JPEG、WebP 和 GIF 附件。
 
 > [!IMPORTANT]
 > 工作区固定使用 DSH 0.3.0-rc.1。安装插件前，请将 DSH Desktop 或 CLI 宿主升级到此版本。
@@ -51,16 +51,17 @@ Playwright / 扩展的配对耗时比为 **1.24**（95% CI **1.16–1.34**）：
 
 | 能力 | 工具 | 说明 |
 |---|---|---|
-| 读取页面 | `browser_snapshot` | 可访问性树，元素带 `e12` 这类 ref。可用 `interactive`、`compact`、`maxDepth`、`selector`、`includeDiff`。页面变化后重新 snapshot |
-| 点击 | `browser_click` | 按 snapshot 的 `ref` 点击；`selector` 作为后备。支持 `doubleClick`、鼠标按键和修饰键 |
-| 文本 | `browser_type` / `browser_fill` | 按 `ref` 输入或填写。`clear`、`submit`、`slowly` 对齐 BrowserUse 循环 |
-| 按键 | `browser_press_key` | 单键或组合键。可选 `ref`，先聚焦目标 |
-| 悬停 / 选择 / 拖拽 | `browser_hover` / `browser_select_option` / `browser_drag` | 操作 snapshot ref |
-| 滚动 | `browser_scroll` | 滚动页面，或把某个 `ref` 滚入视野 |
+| 读取页面 | `browser_snapshot` | 结构化文本快照：标题/URL/正文/带 ref 的编号交互清单/表单字段（敏感值掩码）；`delta: true` 只返回变化，`frame` 单读一个 iframe，`query` 按文本/选择器/角色定位任意元素并给出 ref 和选择器 |
+| 点击 | `browser_click` | 按 ref 或选择器点击、双击；支持鼠标按键和修饰键 |
+| 文本 | `browser_type` | 输入文本（React/Vue 受控组件兼容），`replace` 清空重填；`mode` 可选插入或逐键输入（自动补全类字段） |
+| 按键 | `browser_press` | 单键或组合键（`modifiers`），`action: down/up` 跨调用按住，`repeat` 重复 |
+| 滚动 | `browser_scroll` | 向上、向下滚动页面或指定 iframe，或滚动到顶部、底部 |
 | 剪贴板 | `browser_clipboard` | `write` 写入系统剪贴板（文本/HTML）；`paste` 以粘贴事件或真实快捷键粘贴到页面 |
 | 文件 | `browser_upload` | 把本机文件附加到 `input[type=file]`（Chrome、Edge） |
-| 页面导航 | `browser_navigate` / `browser_navigate_back` / `browser_forward` / `browser_reload` | 受控标签页内导航 |
-| 标签页 | `browser_tabs` | `list`、`new`、`select`、`close`。使用上一次列出的 `tabId`。`browser_open_window` 仍可单独开窗口 |
+| 页面导航 | `browser_navigate` / `browser_open_tab` / `browser_back` / `browser_forward` / `browser_reload` | 受控标签页内导航，或新开标签页并跟随（`active:false` 时保持当前页在前台） |
+| 列出标签页 | `browser_list_tabs` | 列出可访问标签页的稳定 ID、标题、URL、窗口/顺序以及活动/受控状态 |
+| 跟随标签页 | `browser_follow_tab` | 将后续浏览器工具绑定到 `browser_list_tabs` 返回的标签页；默认不激活，`activate: true` 才切到前台 |
+| 关闭标签页 | `browser_close_tab` | 关闭 `browser_list_tabs` 返回的标签页 |
 | 读取区域 | `browser_get_text` | 懒加载内容 / 局部文本 |
 | 等待稳定 | `browser_wait` | 页面加载与渲染稳定检测 |
 | 发送图片 | `session.prompt` / `session.attachment` | 按宿主能力启用图片草稿、纯图片消息和持久历史预览 |

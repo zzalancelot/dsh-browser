@@ -28,6 +28,8 @@ import {
   HELLO_TIMEOUT_MS,
   PING_INTERVAL_MS,
   isDevToolsCaps,
+  isFeishuCaps,
+  isFeishuToolName,
   parseBridgeFrame,
   type BridgeFrame,
   type BridgeCaps,
@@ -92,7 +94,7 @@ export interface BridgeServerDeps {
   /** Capabilities to echo in `hello.ok` (negotiated snapshot budgets). */
   caps: BridgeCaps
   /**
-   * Called after each accepted `hello`, with the capabilities that connection
+   * Called after each accepted `hello` or `caps.update`, with the capabilities that connection
    * advertised, and again with `undefined` when the active connection drops
    * (so the plugin can tear down the developer-tools group it registered for
    * that connection; a replacement by another `hello` fires the new caps
@@ -217,6 +219,9 @@ export class BridgeServer {
     const conn = this.liveConnection()
     if (conn === null) {
       throw new BridgeToolError('bridge-closed', 'no browser extension is connected to the bridge')
+    }
+    if (isFeishuToolName(name) && !this.feishuSupported()) {
+      throw new BridgeToolError('action-failed', 'Feishu tools are disabled in Settings. Enable Allow Feishu tools to offer these tools to the model.')
     }
     // A caller that already aborted must not dispatch: the abort listener
     // below does not replay for pre-aborted signals, so the call would be
@@ -385,6 +390,14 @@ export class BridgeServer {
     return isDevToolsCaps(this.liveConnection()?.clientCaps.devTools)
   }
 
+  /**
+   * Whether the connected extension has turned the Feishu tool on.
+   * @returns true only for a live connection whose `hello` advertised Feishu tools.
+   */
+  feishuSupported(): boolean {
+    return isFeishuCaps(this.liveConnection()?.clientCaps.feishu)
+  }
+
   private attach(ws: WebSocket, remoteAddress: string | undefined, origin: string | undefined, ifIdle: boolean): void {
     let helloTimer: NodeJS.Timeout | undefined = setTimeout(() => {
       ws.close(4001, 'hello timeout')
@@ -495,6 +508,13 @@ export class BridgeServer {
 
   private handleReadyFrame(frame: BridgeFrame): void {
     switch (frame.t) {
+      case 'caps.update':
+        // Only the authenticated socket that still owns the slot reaches here.
+        if (this.current !== null) {
+          this.current.clientCaps = frame.caps
+          this.deps.onCapsChange?.(frame.caps)
+        }
+        break
       case 'rpc':
         this.routeRpc(frame)
         break

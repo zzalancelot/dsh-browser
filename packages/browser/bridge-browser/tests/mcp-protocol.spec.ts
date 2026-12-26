@@ -27,7 +27,7 @@ describe('parseMcpRequest', () => {
   })
 
   it('rejects unknown tools, unknown fields, and non-uuid ids', () => {
-    expect(parseMcpRequest({ op: 'call', leaseId: LEASE, name: 'browser_press', args: {} }).ok).toBe(false)
+    expect(parseMcpRequest({ op: 'call', leaseId: LEASE, name: 'browser_hover', args: {} }).ok).toBe(false)
     expect(parseMcpRequest({ op: 'status', extra: true }).ok).toBe(false)
     expect(parseMcpRequest({ op: 'acquire', clientId: 'nope', label: 'cursor' }).ok).toBe(false)
     expect(parseMcpRequest({ op: 'call', leaseId: LEASE, name: 'browser_click', args: [] }).ok).toBe(false)

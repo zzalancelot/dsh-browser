@@ -715,8 +715,8 @@ function devToolsStatusText(status: DevToolsStatus | null, copy: PanelCopy): str
   if (status === null) return copy.settings.devToolsOff
   if (!status.supported) return copy.settings.devToolsUnsupported
   if (status.error !== undefined && status.error !== '') return `${copy.settings.devToolsError} ${status.error}`
-  // Report a live attachment even if the switch is already off, so a leftover
-  // banner can still be released from the detach button.
+  // An attachment can also come from trusted input while the developer-tools
+  // allowance is off; report the live attachment before the setting's default.
   if (status.attached) return `${copy.settings.devToolsAttached}${status.tabId === undefined ? '' : ` (tab ${status.tabId})`}`
   if (!status.enabled) return copy.settings.devToolsOff
   return copy.settings.devToolsIdle
@@ -866,6 +866,7 @@ export function App(): React.JSX.Element {
   const isWinterTheme = activeSeasonalTheme === 'winter'
   const [approvalQueue, setApprovalQueue] = useState<ApprovalRequest[]>([])
   const [tabAffinity, setTabAffinity] = useState<TabAffinityState | null>(null)
+  const [automationSignals, setAutomationSignals] = useState<AutomationSignalsSnapshot | null | undefined>(undefined)
   const [trustedOriginInput, setTrustedOriginInput] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [showSessionPicker, setShowSessionPicker] = useState(false)
@@ -1113,6 +1114,7 @@ export function App(): React.JSX.Element {
         sharePageContent: raw?.sharePageContent ?? 'auto',
         unrestrictedBrowserAccess: raw?.unrestrictedBrowserAccess ?? false,
         allowDevTools: raw?.allowDevTools ?? false,
+        allowFeishuTools: raw?.allowFeishuTools ?? false,
         trustedActionOrigins: raw?.trustedActionOrigins ?? [],
         approvalNotifications: raw?.approvalNotifications ?? true,
         autoResumeSession: raw?.autoResumeSession ?? true,
@@ -1154,7 +1156,6 @@ export function App(): React.JSX.Element {
   // Discovery state reported by the background. 'not-found' is terminal for the
   // current panel lease, so the status chip can say so instead of "未连接".
   const [discovery, setDiscovery] = useState<DiscoveryStatus>('idle')
-  const [automationSignals, setAutomationSignals] = useState<AutomationSignalsSnapshot | null | undefined>(undefined)
   const [bridgeAddress, setBridgeAddress] = useState<string | null>(null)
   // Manual scan from the settings page: the only writer of this list.
   const [detecting, setDetecting] = useState(false)
@@ -2923,6 +2924,21 @@ export function App(): React.JSX.Element {
               </button>
             )}
           </div>
+          <label className="setting-toggle">
+            <span className="setting-toggle-copy">
+              <strong>{copy.settings.allowFeishuTools}</strong>
+              <small>{copy.settings.allowFeishuToolsHelp}</small>
+            </span>
+            <input
+              className="setting-toggle-input"
+              type="checkbox"
+              checked={settings?.allowFeishuTools ?? false}
+              onChange={(event) => setSettings((current) => current === null
+                ? current
+                : { ...current, allowFeishuTools: event.target.checked })}
+            />
+            <span className="setting-toggle-control" aria-hidden="true"><span /></span>
+          </label>
           <label className="setting-toggle">
             <span className="setting-toggle-copy">
               <strong>{copy.settings.screenshotEnhancement}</strong>

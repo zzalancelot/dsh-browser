@@ -20,6 +20,8 @@
  *   panel → bg: { type: 'request-status' }
  *   panel → bg: { type: 'discovery.start', id }
  *   panel → bg: { type: 'discovery.cancel' }
+ *   panel → bg: { type: 'automation-signals.probe', id }
+ *   bg → panel: { type: 'automation-signals.probe.result', id, ok, result? | error? }
  *   bg → panel: { type: 'discovery.progress', id, done, total, instances }
  *   bg → panel: { type: 'discovery.result', id, ok, instances? | error? }
  *   bg → panel: { type: 'rpc.result', id, ok, result? | error? }
@@ -47,16 +49,16 @@ import {
   type RespondResult,
 } from '@yuxianglin/dsh-bridge-browser/src/protocol.ts'
 import type { ServerFrame } from '@yuxianglin/dsh-bridge-browser/src/protocol.ts'
-import { BRIDGE_CONFIG_PATH, BRIDGE_PATH, DEVTOOLS_CAPS_VERSION, parseBridgeConfigPayload } from '@yuxianglin/dsh-bridge-browser/src/protocol.ts'
+import { BRIDGE_CONFIG_PATH, BRIDGE_PATH, DEVTOOLS_CAPS_VERSION, FEISHU_CAPS_VERSION, parseBridgeConfigPayload } from '@yuxianglin/dsh-bridge-browser/src/protocol.ts'
+import { parsePageKeyRequest, dispatchPageKey } from './page-key.ts'
+import { parsePagePasteRequest, dispatchPagePaste } from './page-paste.ts'
+import { parsePagePointerRequest, dispatchPagePointer } from './page-pointer.ts'
 import { requestHostStart, requestHostStop } from './native-host.ts'
 import { BridgeClient, type BridgeClaim, type BridgeProbeResult, type BridgeState, type BridgeStopReason } from './bridge.ts'
 import { createRpc } from './rpc.ts'
 import { discoverInstances, planDiscovery, readBridgeConfig } from './discovery.ts'
 import { frameDocumentKey, listTabFrames } from './frames.ts'
 import { normalizeBrowserCall } from './browser-call.ts'
-import { dispatchPageKey, parsePageKeyRequest } from './page-key.ts'
-import { dispatchPagePaste, parsePagePasteRequest } from './page-paste.ts'
-import { dispatchPagePointer, parsePagePointerRequest } from './page-pointer.ts'
 import {
   dispatchOpenTab,
   dispatchOpenWindow,
@@ -64,7 +66,6 @@ import {
   injectContentScript,
   isNavigationCandidateTool,
   isTabManagementTool,
-  requestedTabId,
   resetInputState,
   resetTabSnapshot,
   type ContentPolicyWire,
@@ -74,7 +75,6 @@ import {
 } from './tools.ts'
 import { browserReadPreamble, readableBrowserTabs } from './browser-pages.ts'
 import { createDebuggerBroker } from './debugger-broker.ts'
-import { InputError } from './input-actions.ts'
 import {
   isApprovalDecision,
   type ApprovalAuthorization,
@@ -119,9 +119,11 @@ export interface Settings {
   /**
    * High-privilege developer tools (element/CSS debugging, page JavaScript,
    * network capture). Off by default: while it is off the extension does not
-   * advertise the group, so the model is not offered those tools.
+   * advertise the group, and the origin allowlist cannot enable it.
    */
   allowDevTools: boolean
+  /** Allow the Feishu document tool. Off by default, and the tool stays unloaded while it is off. */
+  allowFeishuTools: boolean
   /** Origins whose state-changing actions may run without another prompt. */
   trustedActionOrigins: string[]
   /** Show an OS notification when no side panel can display an approval. */
@@ -175,6 +177,7 @@ const SETTINGS_DEFAULTS: Settings = {
   sharePageContent: 'auto',
   unrestrictedBrowserAccess: false,
   allowDevTools: false,
+  allowFeishuTools: false,
   trustedActionOrigins: [],
   approvalNotifications: true,
   autoResumeSession: true,
@@ -430,32 +433,6 @@ function debuggerInputAllowed(): boolean {
   return devToolsCapability && devToolsAllowed()
 }
 
-/**
- * Drop every debugger attachment this extension still holds.
- *
- * A worker restart can leave Chrome attached even though this worker has no
- * lease, and the banner stays up until those targets are detached.
- */
-async function releaseDebuggerAttachments(): Promise<void> {
-  await debuggerBroker.detachAll()
-  const api = chrome.debugger
-  if (api === undefined || typeof api.getTargets !== 'function') return
-  let targets: chrome.debugger.TargetInfo[]
-  try {
-    targets = await api.getTargets()
-  } catch {
-    return
-  }
-  await Promise.all(targets.map(async (target) => {
-    if (target.attached !== true || target.tabId === undefined) return
-    try {
-      await api.detach({ tabId: target.tabId })
-    } catch {
-      // Not attached by this extension, or the tab is already gone.
-    }
-  }))
-}
-
 /** Trusted input channel handed to the tool dispatcher. */
 const inputRuntime: InputRuntime = {
   get supported() {
@@ -466,14 +443,13 @@ const inputRuntime: InputRuntime = {
     return DEBUGGER_INPUT_DISABLED
   },
   async run(tabId, operation) {
-    await settingsReady
-    if (!debuggerInputAllowed()) throw new InputError('input-unavailable', DEBUGGER_INPUT_DISABLED)
+    if (!debuggerInputAllowed()) throw new Error(DEBUGGER_INPUT_DISABLED)
     const lease = await debuggerBroker.acquire(tabId, 'input')
     try {
-      if (!debuggerInputAllowed()) throw new InputError('input-unavailable', DEBUGGER_INPUT_DISABLED)
+      if (!debuggerInputAllowed()) throw new Error(DEBUGGER_INPUT_DISABLED)
       return await operation(lease.session)
     } finally {
-      await lease.release({ immediate: !debuggerInputAllowed() })
+      await lease.release()
     }
   },
 }
@@ -485,9 +461,7 @@ const inputRuntime: InputRuntime = {
  */
 const devTools = createDevToolsController({
   broker: debuggerBroker,
-  // Consent is enforced by the approval gate in `dispatchDevToolsTool`: with the
-  // setting off every call raises its own dialog, and unrelated switches never
-  // cover this group. The controller only owns capability and target policy.
+  // Disabled tools are rejected before dispatch, including stale host calls.
   resolveTarget: async (sessionId) => {
     const target = await resolveToolTab(sessionId)
     if ('ok' in target || target.id === undefined) return undefined
@@ -508,18 +482,12 @@ const pageSessionContexts = new PageSessionContextTracker({
 void chrome.storage.session.remove(LEGACY_RECENT_SESSION_STORAGE_KEY).catch(() => {})
 /** Ephemeral allowlist: cleared when the last side panel closes or this worker restarts. */
 const sessionTrustedActionOrigins = new Set<string>()
-/**
- * Ephemeral developer-tools grant for this panel lease. Set when the user
- * chooses "trust this session" on a devtools prompt; never persisted, and
- * never implied by the origin allowlist or unrestricted access.
- */
-let sessionDevToolsGrant = false
 /** Tool calls that are either withdrawable or completing an already-dispatched action. */
 interface ActiveToolCall {
   controller: AbortController
   tabId?: number
-  /** Tool name, so a revocation can target the developer-tools group only. */
   name: string
+  needsDebugger: boolean
   unrestrictedAccess: boolean
   committed: boolean
   revocationRequested: boolean
@@ -610,12 +578,21 @@ async function persistSettings(next: Partial<Settings>): Promise<void> {
   const updated = normalizeSettings({ ...settings, ...next })
   const revokesUnrestrictedAccess = settings.unrestrictedBrowserAccess && !updated.unrestrictedBrowserAccess
   const changesDevTools = typeof next.allowDevTools === 'boolean'
-  const revokesDevTools = changesDevTools && (settings.allowDevTools || sessionDevToolsGrant) && !updated.allowDevTools
+  const revokesDevTools = settings.allowDevTools && !updated.allowDevTools
   settings = updated
   if (!updated.persistentConnection) persistentConnectionActive = false
   if (tabAffinity.setAlwaysStay(!updated.askOnTabSwitch)) broadcastTabAffinity()
   if (!updated.unrestrictedBrowserAccess) unrestrictedAccessActive = false
-  if (revokesDevTools) sessionDevToolsGrant = false
+  if (!updated.allowDevTools) devToolsEnabled = false
+  if (updated.sharePageContent === 'off') pageSharingEnabled = false
+  if (revokesDevTools) cancelDevToolsCalls()
+  if (!pageSharingAllowed()) {
+    for (const refresh of activeFollowRefreshes.values()) refresh.controller.abort()
+    for (const call of activeToolCalls.values()) {
+      if (isPageRead(call.name)) call.controller.abort()
+    }
+  }
+  bridge?.updateCapabilities(browserCapabilities())
   syncSelectionWatch()
   let accessTransition: Promise<void> | undefined
   if (revokesUnrestrictedAccess) {
@@ -633,6 +610,7 @@ async function persistSettings(next: Partial<Settings>): Promise<void> {
   const persisted = updated
   const write = settingsPersistence.then(async () => {
     await accessTransition
+    if (revokesDevTools) await devTools.revoke()
     await chrome.storage.local.set({ [STORAGE_KEY]: persisted })
   })
   settingsPersistence = write.catch(() => {})
@@ -648,22 +626,16 @@ async function persistSettings(next: Partial<Settings>): Promise<void> {
     unrestrictedAccessActive = true
     syncSelectionWatch()
   }
-  if (changesDevTools) {
-    // Turning the allowance off is a revocation: detach the debugger and abort
-    // every in-flight devtools call so the capability cannot outlive the choice.
-    if (revokesDevTools) {
-      cancelDevToolsCalls()
-      await devTools.revoke()
-      await releaseDebuggerAttachments()
-    } else if (updated.allowDevTools) {
-      // The switch offers the tools. Attaching now would enable Runtime on the
-      // page before any call, so the debugger waits for the first call.
-      devTools.resume()
-    } else {
-      devTools.resume()
-    }
-    broadcastDevToolsState()
+  if (persisted === settings) {
+    devToolsEnabled = persisted.allowDevTools
+    pageSharingEnabled = persisted.sharePageContent !== 'off'
+    syncSelectionWatch()
+    // The switch offers the tools without attaching; the debugger attaches
+    // on demand when a developer-tools call actually needs it.
+    if (devToolsEnabled) devTools.resume()
+    bridge?.updateCapabilities(browserCapabilities())
   }
+  if (changesDevTools) broadcastDevToolsState()
 }
 
 function normalizeSettings(candidate: Settings): Settings {
@@ -681,6 +653,7 @@ function normalizeSettings(candidate: Settings): Settings {
     // A browser without a debugger API can never use the developer tools, so
     // the persisted choice is kept but the runtime path stays disabled.
     allowDevTools: candidate.allowDevTools === true && devToolsCapability,
+    allowFeishuTools: candidate.allowFeishuTools === true,
     trustedActionOrigins: trusted,
     approvalNotifications: candidate.approvalNotifications !== false,
     autoResumeSession: candidate.autoResumeSession !== false,
@@ -701,14 +674,16 @@ watchUiLocalePreference()
 
 /** Settings load is shared by every lazy connection trigger. */
 let settingsLoaded = false
-const settingsReady = loadSettings().then(async (loaded) => {
+let devToolsEnabled = false
+let pageSharingEnabled = false
+const settingsReady = loadSettings().then((loaded) => {
   settings = loaded
+  devToolsEnabled = loaded.allowDevTools
+  pageSharingEnabled = loaded.sharePageContent !== 'off'
   persistentConnectionActive = loaded.persistentConnection
   unrestrictedAccessActive = loaded.unrestrictedBrowserAccess
   tabAffinity.setAlwaysStay(!loaded.askOnTabSwitch)
   settingsLoaded = true
-  // While the switch is off, no earlier attachment may keep the debugging banner.
-  if (!settings.allowDevTools) await releaseDebuggerAttachments()
 })
 
 function armBridgeKeepalive(): void {
@@ -757,7 +732,7 @@ function postDevToolsState(port: chrome.runtime.Port): void {
     port.postMessage({
       type: 'devtools.status',
       supported: state.supported,
-      enabled: settingsLoaded && settings.allowDevTools,
+      enabled: devToolsAllowed(),
       attached: state.attached,
       ...(state.tabId === undefined ? {} : { tabId: state.tabId }),
       ...(state.error === undefined ? {} : { error: state.error }),
@@ -819,11 +794,11 @@ function resetSelectionDedupe(sources: readonly SelectionSource[]): void {
   }
 }
 
-/** Whether saved privacy settings currently allow page-selection capture. */
-function selectionSharingEnabled(): boolean {
+/** Whether the effective settings allow sharing page content, including selections. */
+function pageSharingAllowed(): boolean {
   // Until storage answers, `settings` still holds the defaults. Reporting the
   // default here would arm watchers for a user whose saved choice is `off`.
-  return settingsLoaded && (unrestrictedAccessEnabled() || settings.sharePageContent !== 'off')
+  return settingsLoaded && (unrestrictedAccessEnabled() || (pageSharingEnabled && settings.sharePageContent !== 'off'))
 }
 
 /** Whether unrestricted access is enabled and no earlier grant is still being revoked. */
@@ -831,23 +806,22 @@ function unrestrictedAccessEnabled(): boolean {
   return unrestrictedAccessActive && unrestrictedRevocation === undefined
 }
 
-/**
- * Whether the user has opted into developer tools without a per-call prompt.
- * The ephemeral session grant is applied by the approval gate instead, so this
- * reports only the persisted setting.
- */
+/** Effective only after the setting was successfully saved. */
 function devToolsAllowed(): boolean {
-  return settingsLoaded && settings.allowDevTools
+  return settingsLoaded && devToolsEnabled && settings.allowDevTools
 }
 
-/** Developer-tools claim sent in `hello`. Absent while the setting is off. */
-function bridgeDevToolsCaps(): Pick<BridgeCaps, 'devTools'> {
-  return settings.allowDevTools && devToolsCapability ? { devTools: { version: DEVTOOLS_CAPS_VERSION } } : {}
+function browserCapabilities(): Pick<BridgeCaps, 'pageContent' | 'devTools' | 'feishu'> {
+  return {
+    pageContent: pageSharingAllowed(),
+    ...devToolsAllowed() ? { devTools: { version: DEVTOOLS_CAPS_VERSION } } : {},
+    ...settings.allowFeishuTools ? { feishu: { version: FEISHU_CAPS_VERSION } } : {},
+  }
 }
 
 /** Page selections are captured only in a window with an open panel. */
 function selectionWatchEnabled(windowId: number): boolean {
-  return selectionSharingEnabled() && hasPanelInWindow(windowId)
+  return pageSharingAllowed() && hasPanelInWindow(windowId)
 }
 
 let selectionWatchArmed = false
@@ -865,7 +839,7 @@ let selectionWatchRevision = 0
  * `tabs.query` happened to resolve last.
  */
 function syncSelectionWatch(): void {
-  const anyEnabled = selectionSharingEnabled()
+  const anyEnabled = pageSharingAllowed()
     && [...panelPorts].some((port) => panelWindows.get(port) !== undefined)
   const wasArmed = selectionWatchArmed
   selectionWatchArmed = anyEnabled
@@ -1327,7 +1301,6 @@ async function authorizeToolCall(
   const gate = resolveApprovalGate({
     prompt,
     devToolsAllowed: devToolsAllowed(),
-    devToolsSessionGrant: sessionDevToolsGrant,
     unrestrictedAccess,
     coveredByTrustedOrigins: actionCoveredByTrustedOrigins(
       prompt,
@@ -1340,17 +1313,6 @@ async function authorizeToolCall(
   if (signal.aborted) return 'cancelled'
   if (result.status !== 'decision') return result.status
   const { decision } = result
-  if (prompt.devTools === true) {
-    // 授权持续到侧栏关闭、worker 终止或用户修改设置。
-    if (decision === 'trust-session') {
-      if (panelPorts.size === 0) return 'cancelled'
-      sessionDevToolsGrant = true
-      devTools.resume()
-      return 'approved'
-    }
-    if (decision === 'allow-once') devTools.resume()
-    return decision === 'allow-once' ? 'approved' : 'denied'
-  }
   if (decision === 'always-allow-reads' && prompt.kind === 'read') {
     await persistSettings({ sharePageContent: 'auto' })
     return 'approved'
@@ -1365,6 +1327,7 @@ async function authorizeToolCall(
 /** Capture the newly controlled tab and seed it into this session's next Agent step. */
 async function refreshFollowedPage(sessionId: string, tabId: number): Promise<void> {
   activeFollowRefreshes.get(sessionId)?.controller.abort()
+  if (!pageSharingAllowed()) return
   const controller = new AbortController()
   const unrestrictedAccess = unrestrictedAccessEnabled()
   let settle!: () => void
@@ -1391,7 +1354,7 @@ async function refreshFollowedPage(sessionId: string, tabId: number): Promise<vo
       () => target.id !== undefined && tabAffinity.allowsTarget(target.id, sessionId),
       { unrestrictedAccess },
     )
-    if (!answer.ok || controller.signal.aborted || !tabAffinity.allowsTarget(tabId, sessionId)) return
+    if (!answer.ok || !pageSharingAllowed() || controller.signal.aborted || !tabAffinity.allowsTarget(tabId, sessionId)) return
     if (typeof answer.result !== 'object' || answer.result === null) return
     const snapshot = (answer.result as { text?: unknown }).text
     if (typeof snapshot !== 'string' || snapshot.trim() === '') return
@@ -1651,41 +1614,6 @@ function contentPolicyFromSettings(): ContentPolicyWire {
   }
 }
 
-async function resolvePageToolTarget(
-  call: ToolCall,
-): Promise<{ target: Pick<chrome.tabs.Tab, 'id' | 'url' | 'title' | 'windowId'>; targetStillAllowed?: () => boolean } | ToolAnswer> {
-  const explicitTabId = requestedTabId(call.args)
-  if (explicitTabId !== undefined) {
-    try {
-      const tab = await chrome.tabs.get(explicitTabId)
-      if (tab.id === undefined) {
-        return {
-          ok: false,
-          error: {
-            code: 'action-failed',
-            message: `Tab ${explicitTabId} is no longer open. Call browser_list_tabs again.`,
-          },
-        }
-      }
-      return { target: tab }
-    } catch {
-      return {
-        ok: false,
-        error: {
-          code: 'action-failed',
-          message: `Tab ${explicitTabId} is no longer open. Call browser_list_tabs again.`,
-        },
-      }
-    }
-  }
-  const target = await resolveToolTab(call.sessionId)
-  if ('ok' in target) return target
-  return {
-    target,
-    targetStillAllowed: () => target.id !== undefined && tabAffinity.allowsTarget(target.id, call.sessionId),
-  }
-}
-
 /** 把协商的快照预算下发到受控页（尚未绑定时使用活动页）。 */
 async function pushBudgetToControlledTab(negotiated: BridgeCaps): Promise<void> {
   await affinityReady
@@ -1706,6 +1634,13 @@ async function pushBudgetToControlledTab(negotiated: BridgeCaps): Promise<void> 
   }
 }
 
+function isPageRead(name: string): boolean {
+  return name === 'browser_snapshot'
+    || name === 'browser_get_text'
+    || name === 'browser_screenshot'
+    || name === 'browser_automation_signals'
+}
+
 /** Route one tool.call frame to the user-approved controlled tab. */
 function routeToolCall(call: ToolCall): void {
   if (bridge === null) return
@@ -1724,7 +1659,10 @@ function routeToolCall(call: ToolCall): void {
   const controller = new AbortController()
   const unrestrictedAccess = unrestrictedAccessEnabled()
   let settle!: () => void
+  const needsDebugger = isDevToolsTool(call.name) || call.name === 'browser_upload'
+    || call.args.trusted === true || call.args.method === 'system' || call.args.mode === 'keystrokes'
   const activeCall: ActiveToolCall = {
+    needsDebugger,
     controller,
     name: call.name,
     unrestrictedAccess,
@@ -1748,7 +1686,7 @@ function routeToolCall(call: ToolCall): void {
   const budget = caps === null
     ? undefined
     : { maxItems: caps.maxInteractiveItems, maxChars: caps.snapshotMaxChars }
-  const sharePageContent = unrestrictedAccess ? 'auto' : settings.sharePageContent
+  const sharePageContent = unrestrictedAccess ? 'auto' : pageSharingEnabled ? settings.sharePageContent : 'off'
   const managementDispatch = async (): Promise<ToolAnswer> => {
     await affinityReady
     const affinity = tabAffinity.snapshot()
@@ -1771,11 +1709,12 @@ function routeToolCall(call: ToolCall): void {
       undefined,
       {
         unrestrictedAccess,
+        ...(controlledTabId === undefined ? {} : { controlledTabId }),
         screenshotEnhancement: settings.screenshotEnhancement,
         automationSignalsProbe: settings.automationSignalsProbe,
+        allowFeishuTools: settings.allowFeishuTools,
         keepBrowserInBackground: settings.keepBrowserInBackground,
         contentPolicy: contentPolicyFromSettings(),
-        ...(controlledTabId === undefined ? {} : { controlledTabId }),
         followTab: (tab, options) => followModelSelectedTab(tab, call.sessionId, options),
         input: inputRuntime,
         commitAction,
@@ -1787,7 +1726,10 @@ function routeToolCall(call: ToolCall): void {
     ok && (name === 'browser_open_tab' || name === 'browser_open_window')
   const openTabActive = call.args.active !== false && !settings.keepBrowserInBackground
   const openWindowFocused = call.args.focused !== false && !settings.keepBrowserInBackground
-  void (isTabManagementTool(call.name)
+  const disabled = (needsDebugger && !devToolsAllowed()) || (isPageRead(call.name) && !pageSharingAllowed())
+  void (disabled
+    ? Promise.resolve<ToolAnswer>({ ok: false, error: { code: 'action-failed', message: 'Capability disabled.' } })
+    : isTabManagementTool(call.name)
     ? managementDispatch()
     : isDevToolsTool(call.name)
     ? dispatchDevToolsTool(call, controller.signal)
@@ -1820,26 +1762,21 @@ function routeToolCall(call: ToolCall): void {
           commitAction,
           settings.keepBrowserInBackground,
         ))
-    : resolvePageToolTarget(call).then((resolved) => 'ok' in resolved
-      ? resolved
+    : resolveToolTab(call.sessionId).then((target) => 'ok' in target
+      ? target
       : dispatchToolCall(
           call,
           sharePageContent,
           budget,
-          (prompt) => authorizeToolCall(
-            prompt,
-            controller.signal,
-            resolved.target.windowId ?? 0,
-            call.sessionId,
-            unrestrictedAccess,
-          ),
+          (prompt) => authorizeToolCall(prompt, controller.signal, target.windowId, call.sessionId, unrestrictedAccess),
           controller.signal,
-          resolved.target,
-          resolved.targetStillAllowed,
+          target,
+          () => target.id !== undefined && tabAffinity.allowsTarget(target.id, call.sessionId),
           {
             unrestrictedAccess,
             screenshotEnhancement: settings.screenshotEnhancement,
             automationSignalsProbe: settings.automationSignalsProbe,
+            allowFeishuTools: settings.allowFeishuTools,
             keepBrowserInBackground: settings.keepBrowserInBackground,
             contentPolicy: contentPolicyFromSettings(),
             input: inputRuntime,
@@ -1943,6 +1880,7 @@ async function dispatchDevToolsTool(call: ToolCall, signal: AbortSignal): Promis
   }
   try {
     const validate = async (executionTarget: { tabId: number }): Promise<void> => {
+      if (!devToolsAllowed()) throw new Error('Capability disabled.')
       if (signal.aborted) throw new Error('The developer-tools call was cancelled.')
       const current = await resolveToolTab(call.sessionId)
       if ('ok' in current || current.id !== target.id || executionTarget.tabId !== target.id) {
@@ -1975,7 +1913,7 @@ function devToolsCancelled(): ToolAnswer {
 /** Abort every in-flight developer-tools call (setting revoked). */
 function cancelDevToolsCalls(tabId?: number): void {
   for (const call of activeToolCalls.values()) {
-    if (isDevToolsTool(call.name) && !call.committed && (tabId === undefined || call.tabId === tabId)) {
+    if (call.needsDebugger && !call.committed && (tabId === undefined || call.tabId === tabId)) {
       call.controller.abort()
     }
   }
@@ -2134,11 +2072,7 @@ async function startBridge(explicit = false): Promise<void> {
         broadcastStatus()
         void pushBudgetToControlledTab(negotiated)
       },
-    }, probeBridge, hasConnectionLease, {
-      // Advertised only while the platform can serve the group and the user
-      // has turned Allow developer tools on. The host then registers the tools.
-      ...bridgeDevToolsCaps(),
-    })
+    }, probeBridge, hasConnectionLease, browserCapabilities())
     bridge = client
     rpc = createRpc(client)
   }
@@ -2263,6 +2197,10 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
     return true
   }
   if (type === 'DSH_PAGE_PASTE') {
+    if (!settings.allowFeishuTools) {
+      sendResponse({ ok: false, accepted: false })
+      return
+    }
     const request = parsePagePasteRequest(message)
     if (request === undefined) {
       sendResponse({ ok: false, accepted: false })
@@ -2275,6 +2213,10 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
     return true
   }
   if (type === 'DSH_PAGE_POINTER') {
+    if (!settings.allowFeishuTools) {
+      sendResponse({ ok: false, accepted: false })
+      return
+    }
     const request = parsePagePointerRequest(message)
     if (request === undefined) {
       sendResponse({ ok: false, accepted: false })
@@ -2381,13 +2323,10 @@ chrome.runtime.onConnect.addListener((port) => {
         void settingsReady.then(async () => {
           try {
             const previousConnection = { bridgeUrl: settings.bridgeUrl, token: settings.token, persistentConnection: persistentConnectionActive }
-            const previousDevTools = settings.allowDevTools
             await persistSettings(settingsMsg.settings)
             const connectionChanged = settings.bridgeUrl !== previousConnection.bridgeUrl
               || settings.token !== previousConnection.token
             const modeChanged = persistentConnectionActive !== previousConnection.persistentConnection
-            const devToolsAdvertisementChanged = settings.allowDevTools !== previousDevTools
-            if (devToolsAdvertisementChanged) bridge?.setCapabilities(bridgeDevToolsCaps())
             if (connectionChanged || modeChanged) {
               // An explicit address supersedes a confirmed miss from this lease.
               discoveryLatch = 'idle'
@@ -2403,7 +2342,7 @@ chrome.runtime.onConnect.addListener((port) => {
             }
             if (hasConnectionLease()) {
               armBridgeKeepalive()
-              if (connectionChanged || devToolsAdvertisementChanged || settingsMsg.reconnect === true || (modeChanged && bridge?.state !== 'connected')) {
+              if (connectionChanged || settingsMsg.reconnect === true || (modeChanged && bridge?.state !== 'connected')) {
                 await startBridge(settingsMsg.reconnect === true)
               }
               broadcastStatus()
@@ -2755,7 +2694,6 @@ chrome.runtime.onConnect.addListener((port) => {
     }
     syncSelectionWatch()
     if (panelPorts.size === 0) {
-      sessionDevToolsGrant = false
       cancelDevToolsCalls()
       if (!persistentConnectionActive) {
         bridgeStartRevision += 1

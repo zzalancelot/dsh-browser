@@ -104,6 +104,7 @@ describe('seasonal winter theme', () => {
         startDiscovery: vi.fn(async () => []),
         cancelDiscovery: vi.fn(async () => {}),
         onDiscoveryProgress: vi.fn(() => unsubscribe),
+        probeAutomationSignals: vi.fn(async () => null),
       }
       setUiLocalePreference('en')
       applySeasonalTheme(null)

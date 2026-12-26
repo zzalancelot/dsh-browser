@@ -77,14 +77,6 @@ function onMessage(message: unknown, _sender: chrome.runtime.MessageSender, send
     }
     return
   }
-  if (msg.type === 'DSH_CONTENT_POLICY') {
-    const incoming = (message as { policy?: Partial<ContentPolicy> }).policy
-    if (incoming !== undefined) {
-      const applied = setContentPolicy(incoming)
-      sendResponse({ ok: true, result: { text: `内容策略已更新: ${JSON.stringify(applied)}` } })
-    }
-    return
-  }
   if (msg.type === 'DSH_SELECTION_WATCH') {
     const command = message as { enabled?: unknown; epoch?: unknown; revision?: unknown }
     const epoch = typeof command.epoch === 'string' ? command.epoch : undefined
@@ -93,14 +85,22 @@ function onMessage(message: unknown, _sender: chrome.runtime.MessageSender, send
     sendResponse({ ok: true })
     return
   }
-  if (msg.type === 'DSH_SELECTION_RESET') {
-    // The panel dropped this frame's quote; let the same passage be re-reported.
-    selectionWatcher.resetDedupe()
-    sendResponse({ ok: true })
+  if (msg.type === 'DSH_CONTENT_POLICY') {
+    const incoming = (message as { policy?: Partial<ContentPolicy> }).policy
+    if (incoming !== undefined) {
+      const applied = setContentPolicy(incoming)
+      sendResponse({ ok: true, result: { text: `内容策略已更新: ${JSON.stringify(applied)}` } })
+    }
     return
   }
   if (msg.type === 'DSH_AUTOMATION_SIGNALS') {
     sendResponse({ ok: true, result: { report: collectAutomationSignals() } })
+    return
+  }
+  if (msg.type === 'DSH_SELECTION_RESET') {
+    // The panel dropped this frame's quote; let the same passage be re-reported.
+    selectionWatcher.resetDedupe()
+    sendResponse({ ok: true })
     return
   }
   if (msg.type !== 'DSH_ACTION') return
@@ -109,8 +109,9 @@ function onMessage(message: unknown, _sender: chrome.runtime.MessageSender, send
     args?: Record<string, unknown>
     budget?: Partial<SnapshotBudget>
     includePageDelta?: boolean
-    policy?: Partial<ContentPolicy>
     frameId?: number
+    allowFeishuTools?: boolean
+    policy?: Partial<ContentPolicy>
   }
   const action = actionMsg.action ?? ''
   const args = actionMsg.args ?? {}
@@ -121,6 +122,7 @@ function onMessage(message: unknown, _sender: chrome.runtime.MessageSender, send
     budget: actionBudget,
     includePageDelta: actionMsg.includePageDelta === true,
     frameId: typeof actionMsg.frameId === 'number' ? actionMsg.frameId : 0,
+    allowFeishuTools: actionMsg.allowFeishuTools === true,
   }).then(
     (result) => { sendResponse({ ok: true, result }) },
     (error: unknown) => {

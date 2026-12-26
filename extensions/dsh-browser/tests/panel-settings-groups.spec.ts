@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -60,10 +61,10 @@ describe('settings groups', () => {
       onDevToolsStatus: vi.fn(() => unsubscribe),
       detachDevTools: vi.fn(async () => undefined),
       requestStatus: vi.fn(async () => {}),
-      probeAutomationSignals: vi.fn(async () => null),
       startDiscovery: vi.fn(async () => []),
       cancelDiscovery: vi.fn(async () => {}),
       onDiscoveryProgress: vi.fn(() => unsubscribe),
+      probeAutomationSignals: vi.fn(async () => null),
     }
     setUiLocalePreference('zh')
     root = createRoot(document.querySelector('#root')!)
@@ -95,33 +96,26 @@ describe('settings groups', () => {
       expect(group.querySelector('.settings-group-title')).not.toBeNull()
     }
 
-    const styles = await import('node:fs').then((fs) => fs.readFileSync(`${process.cwd()}/src/panel/styles.css`, 'utf8'))
+    const styles = readFileSync(`${process.cwd()}/src/panel/styles.css`, 'utf8')
     const titleRule = styles.match(/\.settings-group-title\s*\{([^}]*)\}/)?.[1]
-    expect(titleRule).toMatch(/(?:^|\n)\s*font-size:\s*calc\(16px \* var\(--ui-scale\)\);/)
+    const detectionRule = styles.match(/\.bridge-detection\s*\{([^}]*)\}/)?.[1]
+    const reconnectButton = styles.match(/\.settings-reconnect button\s*\{([^}]*)\}/)?.[1]
+    const textSize = styles.match(/\.text-size-panel\s*\{([^}]*)\}/)?.[1]
+    const seasonal = styles.match(/\.seasonal-theme-panel\s*\{([^}]*)\}/)?.[1]
 
-    const browser = groups[1]!
-    expect([...browser.querySelectorAll('.setting-toggle-copy strong')].map((node) => node.textContent)).toEqual([
-      copy.settings.unrestrictedBrowserAccess,
-      copy.settings.allowDevTools,
-      copy.settings.screenshotEnhancement,
-      copy.settings.automationSignalsProbe,
-      copy.settings.approvalNotifications,
-      copy.settings.autoResumeSession,
-      copy.settings.askOnTabSwitch,
-      copy.settings.keepBrowserInBackground,
-      copy.settings.stealthMode,
-      copy.settings.writeObservationAttribute,
-    ])
+    expect(titleRule).toMatch(/(?:^|\n)\s*font-size:\s*calc\(16px \* var\(--ui-scale\)\);/)
+    expect(detectionRule).toMatch(/(?:^|\n)\s*padding:\s*13px;/)
+    expect(reconnectButton).toMatch(/(?:^|\n)\s*width:\s*100%;/)
+    for (const rule of [textSize, seasonal]) {
+      expect(rule).toMatch(/(?:^|\n)\s*margin:\s*[^;]*\b0\b[^;]*;/)
+      expect(rule).not.toMatch(/(?:^|\n)\s*margin:[^;]*\b12px\b/)
+    }
 
     const connection = groups[0]!
-    const bridge = connection.querySelector('input')
-    expect(bridge).not.toBeNull()
     await act(async () => { connection.querySelector('summary')!.click() })
     expect(connection.open).toBe(false)
-    expect(connection.querySelector('.settings-group-title')?.textContent).toBe(copy.settings.connectionSection)
-
     await act(async () => { connection.querySelector('summary')!.click() })
     expect(connection.open).toBe(true)
-    expect(connection.contains(bridge)).toBe(true)
+    expect(connection.querySelector('input')).not.toBeNull()
   })
 })

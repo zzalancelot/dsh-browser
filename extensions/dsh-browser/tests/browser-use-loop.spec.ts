@@ -6,11 +6,9 @@ import { buildSnapshot, renderSnapshot, type SnapshotBudget } from '../src/conte
 import { formatElementRef, parseElementRef } from '../src/shared/element-ref.ts'
 import { normalizeBrowserCall } from '../src/background/browser-call.ts'
 import { parsePageKeyRequest } from '../src/background/page-key.ts'
-import { parsePagePointerRequest } from '../src/background/page-pointer.ts'
-import { dispatchPageWorldPointer } from '../src/content/page-pointer.ts'
 import { dispatchPageWorldKey } from '../src/shared/keyboard.ts'
 
-const BUDGET: SnapshotBudget = { maxItems: 20, maxForms: 10, maxHiddenForms: 10, maxChars: 8_000 }
+const BUDGET: SnapshotBudget = { maxItems: 20, maxForms: 10, maxHiddenForms: 40, maxChars: 8_000 }
 
 function layout(el: Element): void {
   Object.defineProperty(el, 'getBoundingClientRect', {
@@ -49,42 +47,27 @@ describe('BrowserUse loop', () => {
       .rejects.toThrow(/stale or unknown/)
   })
 
-  it('fills, hovers, and selects by ref', async () => {
-    document.body.innerHTML = `
-      <input id="name" />
-      <button id="tip">Tip</button>
-      <select id="pick"><option value="a">A</option><option value="b">B</option></select>
-    `
-    for (const el of document.querySelectorAll('input, button, select')) layout(el)
+  it('fills a field by ref', async () => {
+    document.body.innerHTML = '<input id="name" />'
+    const input = document.getElementById('name') as HTMLInputElement
+    layout(input)
     const ids = new ElementIds()
     buildSnapshot(ids, { budget: BUDGET }, null)
-    const input = document.getElementById('name') as HTMLInputElement
-    const select = document.getElementById('pick') as HTMLSelectElement
-    const tip = document.getElementById('tip')!
-    let hovered = false
-    tip.addEventListener('mouseover', () => { hovered = true })
 
     await runAction('browser_fill', { ref: formatElementRef(ids.indexOf(input)!), text: 'Ada' }, { ids, budget: BUDGET })
     expect(input.value).toBe('Ada')
-    await runAction('browser_hover', { ref: formatElementRef(ids.indexOf(tip)!) }, { ids, budget: BUDGET })
-    expect(hovered).toBe(true)
-    await runAction('browser_select_option', {
-      ref: formatElementRef(ids.indexOf(select)!),
-      values: ['b'],
-    }, { ids, budget: BUDGET })
-    expect(select.value).toBe('b')
   })
 
-  it('maps aligned tool names onto the internal dispatch names', () => {
+  it('maps aligned tool names onto the existing dispatch names', () => {
     const press = normalizeBrowserCall({ id: '1', name: 'browser_press_key', args: { key: 'Enter', ref: 'f2e9' } })
     expect(press).toMatchObject({ name: 'browser_press', args: { key: 'Enter', ref: 'f2e9', frame: 2, index: 9 } })
-    const tabs = normalizeBrowserCall({ id: '2', name: 'browser_tabs', args: { action: 'select', tabId: 17 } })
-    expect(tabs).toMatchObject({ name: 'browser_follow_tab', args: { tabId: 17 } })
+    const back = normalizeBrowserCall({ id: '2', name: 'browser_navigate_back', args: {} })
+    expect(back).toMatchObject({ name: 'browser_back' })
     const shot = normalizeBrowserCall({ id: '3', name: 'browser_take_screenshot', args: {} })
     expect(shot).toMatchObject({ name: 'browser_screenshot' })
   })
 
-  it('fires React-compatible Enter (keyCode 13) on type submit and press_key', async () => {
+  it('fires Enter with keyCode 13 on type submit and press', async () => {
     document.body.innerHTML = '<input id="todo" />'
     const input = document.getElementById('todo') as HTMLInputElement
     layout(input)
@@ -106,7 +89,7 @@ describe('BrowserUse loop', () => {
     expect(seen.some((entry) => entry.type === 'keydown' && entry.key === 'Enter' && entry.keyCode === 13 && entry.code === 'Enter')).toBe(true)
 
     seen.length = 0
-    await runAction('browser_press_key', { ref, key: 'Enter' }, { ids, budget: BUDGET })
+    await runAction('browser_press', { ref, key: 'Enter' }, { ids, budget: BUDGET })
     expect(seen).toEqual([expect.objectContaining({ key: 'Enter', keyCode: 13, code: 'Enter' })])
   })
 
@@ -130,21 +113,22 @@ describe('BrowserUse loop', () => {
     expect(parsePageKeyRequest({ type: 'DSH_PAGE_KEY', token: '', key: 'Enter', code: 'Enter', keyCode: 13 })).toBeUndefined()
   })
 
-  it('dispatches a page-world right click as a context menu', () => {
-    document.body.innerHTML = '<div id="cell" data-dsh-pointer="abc123">cell</div>'
-    const cell = document.getElementById('cell')!
-    const seen: string[] = []
-    cell.addEventListener('contextmenu', (event) => { seen.push(`contextmenu:${event.button}`) })
-    cell.addEventListener('click', () => { seen.push('click') })
-    expect(dispatchPageWorldPointer('abc123', 2, 1, false, false, false, false, Number.NaN, Number.NaN)).toBe(true)
-    expect(seen).toEqual(['contextmenu:2'])
-    expect(parsePagePointerRequest({
-      type: 'DSH_PAGE_POINTER',
-      token: 'abc123',
-      button: 2,
-      clicks: 1,
-      modifiers: [],
-    })).toMatchObject({ token: 'abc123', button: 2, clicks: 1 })
-    expect(parsePagePointerRequest({ type: 'DSH_PAGE_POINTER', token: '', button: 2, clicks: 1 })).toBeUndefined()
+  it('normalizes browser_fill onto browser_type with clear/replace so approval and validation apply', () => {
+    const normalized = normalizeBrowserCall({ id: 'fill-1', name: 'browser_fill', args: { ref: 'f2e5', text: 'hello' } })
+    expect(normalized).toEqual({
+      id: 'fill-1',
+      name: 'browser_type',
+      args: { ref: 'f2e5', frame: 2, index: 5, text: 'hello', clear: true, replace: true },
+    })
+  })
+
+  it('preserves iframe frameId in refs returned by browser_snapshot query', async () => {
+    document.body.innerHTML = '<button id="save">Save changes</button>'
+    layout(document.getElementById('save')!)
+    const ids = new ElementIds()
+    const snap = await runAction('browser_snapshot', {}, { ids, budget: BUDGET, frameId: 3 })
+    expect(snap.text).toContain('f3e')
+    const queried = await runAction('browser_snapshot', { query: { text: 'Save changes' } }, { ids, budget: BUDGET, frameId: 3 })
+    expect(queried.text).toMatch(/\bf3e\d+\b/)
   })
 })

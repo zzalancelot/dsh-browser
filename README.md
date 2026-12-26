@@ -10,7 +10,7 @@ New here? The [project website](https://omdsh-dev.github.io/dsh-browser/) walks 
 
 `dsh` is DeepSeek AI's open-source, plugin-based agent harness. This repository provides a companion browser bridge plugin and Chrome/Edge/Firefox MV3 extension as one standalone pnpm workspace.
 
-On the experimental `experiment/browser-use-align` branch, pages become an accessibility snapshot with stable refs. Actions use those refs, and a screenshot is only for observation. Daily installation still follows `maintain`. The side panel also accepts PNG, JPEG, WebP, and GIF attachments when the host advertises image support.
+Pages become structured text with a numbered inventory of interactive elements. Each control also keeps a stable ref such as `e12`. Tools address elements by ref, number, or selector; `browser_screenshot` captures the controlled tab's viewport after approval. The side panel also accepts PNG, JPEG, WebP, and GIF attachments when the host advertises image support.
 
 > [!IMPORTANT]
 > The workspace is pinned to DSH 0.3.0-rc.1. Upgrade DSH Desktop or your CLI host to this version before installing the plugin.
@@ -51,16 +51,17 @@ The paired Playwright / extension duration ratio was **1.24** (95% CI **1.16–1
 
 | Capability | Tool | Notes |
 |---|---|---|
-| Read page | `browser_snapshot` | Accessibility tree with refs such as `e12`. `interactive`, `compact`, `maxDepth`, `selector`, and `includeDiff` shape the snapshot. Re-snapshot after the page changes |
-| Click | `browser_click` | Click a snapshot `ref`; `selector` is the fallback. Supports `doubleClick`, buttons, and modifiers |
-| Text | `browser_type` / `browser_fill` | Type or fill a field by `ref`. `clear`, `submit`, and `slowly` match the BrowserUse loop |
-| Press keys | `browser_press_key` | Single keys or chords. Optional `ref` focuses the target first |
-| Hover / select / drag | `browser_hover` / `browser_select_option` / `browser_drag` | Operate a snapshot ref |
-| Scroll | `browser_scroll` | Scroll the page, or scroll a `ref` into view |
+| Read page | `browser_snapshot` | Structured text snapshot: title, URL, main text, numbered controls with refs, and masked form fields; `delta: true` returns only changes, `frame` reads one iframe, and `query` locates any element by text/selector/role and returns its ref and selector |
+| Click | `browser_click` | Click or double-click by ref or selector; supports mouse buttons and modifiers |
+| Text | `browser_type` | React/Vue-compatible input by ref; `replace` or `clear` clears the field first, `submit` presses Enter, and `mode` selects caret insertion or per-character key events |
+| Press keys | `browser_press` | Single keys or chords (`modifiers`); an optional `ref` focuses the target first. `action: down/up` holds a key across calls and `repeat` repeats it |
+| Scroll | `browser_scroll` | Scroll the page or selected iframe up, down, to the top, or to the bottom |
 | Clipboard | `browser_clipboard` | `write` puts text/HTML on the system clipboard; `paste` delivers it as a paste event or a real platform shortcut |
 | Files | `browser_upload` | Attach local files to an `input[type=file]` (Chrome and Edge) |
-| Navigate | `browser_navigate` / `browser_navigate_back` / `browser_forward` / `browser_reload` | Navigation inside the controlled tab |
-| Tabs | `browser_tabs` | `list`, `new`, `select`, or `close`. Use `tabId` from a previous list. `browser_open_window` still opens a separate window |
+| Navigate | `browser_navigate` / `browser_open_tab` / `browser_back` / `browser_forward` / `browser_reload` | Navigation inside the controlled tab, or open a URL in a new tab and follow it (`active:false` keeps the current tab in front) |
+| List tabs | `browser_list_tabs` | List accessible tabs with stable IDs, titles, URLs, window/index metadata, and active/controlled state |
+| Follow tab | `browser_follow_tab` | Bind later browser tools to a tab returned by `browser_list_tabs`; it stays in the background unless `activate: true` |
+| Close tab | `browser_close_tab` | Close a tab returned by `browser_list_tabs` |
 | Read region | `browser_get_text` | Lazy-loaded or partial page text |
 | Wait for stability | `browser_wait` | Page-load and render-settle detection |
 | Send images | `session.prompt` / `session.attachment` | Host-capability-gated image drafts, image-only prompts, and durable history previews |

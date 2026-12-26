@@ -215,6 +215,20 @@ export class BrowserGate {
    * An MCP lease blocks the call before `requestTool`.
    * @throws GateError when an MCP client holds the browser.
    */
+  /**
+   * Bridge-shaped entry used by the model-facing tools.
+   * Same exclusion as {@link callDsh}.
+   */
+  requestTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+    timeoutMs: number = this.options.maxTimeoutMs,
+    sessionId?: string,
+  ): Promise<unknown> {
+    return this.callDsh(sessionId, name, args, signal, timeoutMs)
+  }
+
   async callDsh(
     sessionId: string | undefined,
     name: string,

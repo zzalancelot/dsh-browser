@@ -607,7 +607,7 @@ function nearestFieldTitle(el: Element): string | undefined {
  * @param root - document or element to scan.
  * @returns hidden form controls in document order.
  */
-export function collectHiddenForms(root: Document | Element): Element[] {
+export function collectHiddenForms(root: Document | Element, alreadyVisible?: ReadonlySet<Element>): Element[] {
   const result: Element[] = []
   const seen = new Set<Element>()
   for (const el of querySelectorAllDeep(root, 'input, select, textarea')) {
@@ -616,6 +616,7 @@ export function collectHiddenForms(root: Document | Element): Element[] {
     if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement)) continue
     if (!el.isConnected || el.disabled) continue
     if (el instanceof HTMLInputElement && el.type === 'hidden') continue
+    if (alreadyVisible?.has(el) === true) continue
     if (isVisible(el)) continue
     result.push(el)
   }

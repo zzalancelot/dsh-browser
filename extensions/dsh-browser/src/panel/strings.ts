@@ -58,7 +58,7 @@ export interface PanelCopy {
     signalsHint: string
     signalsPending: string
     signalsUnavailable: string
-    signalsLevel: (level: number) => string
+    signalsLevel: (level: 1 | 2 | 3 | 4 | 5) => string
   }
   question: {
     eyebrow: string
@@ -109,6 +109,8 @@ export interface PanelCopy {
     unrestrictedBrowserAccessHelp: string
     allowDevTools: string
     allowDevToolsHelp: string
+    allowFeishuTools: string
+    allowFeishuToolsHelp: string
     devToolsUnsupported: string
     devToolsOff: string
     devToolsIdle: string
@@ -354,21 +356,13 @@ const EN: PanelCopy = {
       browser_click: 'Click element',
       browser_type: 'Enter text',
       browser_press: 'Press key',
-      browser_press_key: 'Press key',
-      browser_fill: 'Fill field',
-      browser_hover: 'Hover element',
-      browser_select_option: 'Select option',
-      browser_tabs: 'Manage tabs',
-      browser_navigate_back: 'Go back',
-      browser_take_screenshot: 'Capture viewport',
-      browser_handle_dialog: 'Handle dialog',
-      browser_highlight: 'Highlight element',
-      browser_get_bounding_box: 'Measure element',
-      browser_drag: 'Drag element',
       browser_scroll: 'Scroll page',
       browser_navigate: 'Open page',
       browser_open_tab: 'Open new tab',
       browser_open_window: 'Open new window',
+      browser_screenshot: 'Capture screenshot',
+      browser_automation_signals: 'Scan automation signals',
+      browser_tabs: 'Manage tabs',
       browser_list_tabs: 'List open tabs',
       browser_follow_tab: 'Follow tab',
       browser_close_tab: 'Close tab',
@@ -408,12 +402,12 @@ const EN: PanelCopy = {
     useCurrent: 'Use current page',
   },
   controlledPage: {
-    label: 'CONTROLLING',
-    signalsLabel: 'RISK',
-    signalsHint: 'Heuristic client-visible automation signals. Not a verdict.',
-    signalsPending: 'Checking…',
+    label: 'Controlling',
+    signalsLabel: 'Automation signals',
+    signalsHint: 'Heuristic 1–5 reminder of client-visible automation signals. Not a verdict.',
+    signalsPending: 'Scanning…',
     signalsUnavailable: 'Unavailable',
-    signalsLevel: (level) => `Level ${level}`,
+    signalsLevel: (level) => `${level} / 5`,
   },
   question: {
     eyebrow: 'Waiting for your answer',
@@ -463,9 +457,11 @@ const EN: PanelCopy = {
     unrestrictedBrowserAccess: 'Allow unrestricted browser control',
     unrestrictedBrowserAccessHelp: 'Let the model read every HTTP(S) page, inspect all open tab titles and URLs, and perform actions—including following and closing tabs—without confirmation. Browser-protected page content remains inaccessible.',
     allowDevTools: 'Allow developer tools',
-    allowDevToolsHelp: 'High privilege: lets the model inspect and modify page elements and CSS, run JavaScript in the page, and read captured network requests. Real keyboard input, system paste, and file upload also attach the debugger. Off by default; while it is off the model is not shown these tools or those debugger-backed input options, and no path may attach the debugger. Turning it on does not attach the debugger. A call attaches only the domains it needs, then detaches, unless network capture is running. The browser cannot keep its own DevTools open on a tab while this is attached.',
+    allowDevToolsHelp: 'High privilege: lets the model inspect and modify page elements and CSS, run JavaScript in the page, and read captured network requests. Off by default. Disabling hides these tools, native input and uploads from the model. Turning it on does not attach the debugger; a call attaches only the domains it needs and detaches afterward, unless network capture is running. The browser cannot keep its own DevTools open on a tab while this is attached.',
+    allowFeishuTools: 'Allow Feishu tools',
+    allowFeishuToolsHelp: 'Let the model read and edit Feishu/Lark cloud documents and their tables. Off by default; while it is off this tool is not loaded.',
     devToolsUnsupported: 'Unavailable — this browser does not provide the debugger API.',
-    devToolsOff: 'Off — these tools are not offered to the model.',
+    devToolsOff: 'Off — hidden from the model.',
     devToolsIdle: 'Enabled — the debugger attaches for a call and detaches afterward, unless network capture is running.',
     devToolsAttached: 'Debugger attached',
     devToolsError: 'Last error:',
@@ -479,7 +475,7 @@ const EN: PanelCopy = {
     keepBrowserInBackground: 'Keep browser in background',
     keepBrowserInBackgroundHelp: 'When the model activates a tab or opens a window, do not bring the browser to the front. Screenshots still need a focused window and will fail instead of stealing focus. On by default.',
     screenshotEnhancement: 'Screenshot enhancement',
-    screenshotEnhancementHelp: 'Allow browser_take_screenshot when text cannot describe the page. Off by default.',
+    screenshotEnhancementHelp: 'Allow browser_screenshot when text cannot describe the page. Off by default.',
     automationSignalsProbe: 'Automation signals probe',
     automationSignalsProbeHelp: 'Show a 1–5 risk reminder under Controlling and allow browser_automation_signals. Not a verdict. Off by default.',
     stealthMode: 'Stealth input',
@@ -711,21 +707,13 @@ const ZH: PanelCopy = {
       browser_click: '点击元素',
       browser_type: '填写内容',
       browser_press: '按下按键',
-      browser_press_key: '按下按键',
-      browser_fill: '填写字段',
-      browser_hover: '悬停元素',
-      browser_select_option: '选择选项',
-      browser_tabs: '管理标签页',
-      browser_navigate_back: '返回上一页',
-      browser_take_screenshot: '截取可视区域',
-      browser_handle_dialog: '处理弹窗',
-      browser_highlight: '高亮元素',
-      browser_get_bounding_box: '测量元素',
-      browser_drag: '拖拽元素',
       browser_scroll: '滚动页面',
       browser_navigate: '打开页面',
       browser_open_tab: '打开新标签页',
       browser_open_window: '打开新窗口',
+      browser_screenshot: '截取屏幕',
+      browser_automation_signals: '扫描自动化信号',
+      browser_tabs: '管理标签页',
       browser_list_tabs: '列出标签页',
       browser_follow_tab: '跟随标签页',
       browser_close_tab: '关闭标签页',
@@ -766,11 +754,11 @@ const ZH: PanelCopy = {
   },
   controlledPage: {
     label: '正在控制',
-    signalsLabel: '风险',
-    signalsHint: '启发式扫描客户端可见的自动化信号，不是结论。',
-    signalsPending: '检查中…',
+    signalsLabel: '自动化信号',
+    signalsHint: '客户端可见自动化信号的 1–5 启发式提示，不是结论。',
+    signalsPending: '正在扫描…',
     signalsUnavailable: '不可用',
-    signalsLevel: (level) => `${level} 级`,
+    signalsLevel: (level) => `${level} / 5`,
   },
   question: {
     eyebrow: '等待你的回答',
@@ -820,9 +808,11 @@ const ZH: PanelCopy = {
     unrestrictedBrowserAccess: '允许模型完全控制浏览器',
     unrestrictedBrowserAccessHelp: '模型无需确认即可读取所有 HTTP(S) 页面、查看全部已打开标签页的标题和链接，并执行包括跟随、关闭标签页在内的所有操作。浏览器受保护页面的内容仍不可访问。',
     allowDevTools: '允许开发者工具',
-    allowDevToolsHelp: '高权限功能：允许模型查看并修改页面元素与 CSS、在页面中执行 JavaScript、读取已捕获的网络请求。真实键盘输入、系统粘贴和文件上传也会附加调试器。默认关闭。关闭时模型看不到这些工具，也看不到这些依赖调试器的输入选项，任何途径都不能附加调试器。打开开关不会附加调试器。一次调用只启用它需要的调试域，结束后断开；网络抓包进行中除外。附加调试器期间，浏览器无法在同一标签页打开自带的开发者工具。',
+    allowDevToolsHelp: '高权限功能：允许模型查看并修改页面元素与 CSS、在页面中执行 JavaScript、读取已捕获的网络请求。默认关闭。关闭后模型不可使用这些工具、原生输入和文件上传。打开开关不会附加调试器，调用时仅启用所需调试域并在结束后断开；网络抓包进行中除外。附加调试器期间，浏览器无法在同一标签页打开自带的开发者工具。',
+    allowFeishuTools: '允许飞书工具',
+    allowFeishuToolsHelp: '允许模型读取和编辑飞书 / Lark 云文档及其表格。默认关闭；关闭时这个工具不会加载。',
     devToolsUnsupported: '不可用 —— 当前浏览器未提供调试器 API。',
-    devToolsOff: '已关闭 —— 这些工具不会提供给模型。',
+    devToolsOff: '已关闭，模型看不到这些工具。',
     devToolsIdle: '已开启 —— 调用时附加调试器，结束后断开；网络抓包进行中除外。',
     devToolsAttached: '调试器已附加',
     devToolsError: '最近一次错误：',
@@ -836,7 +826,7 @@ const ZH: PanelCopy = {
     keepBrowserInBackground: '后台操作浏览器',
     keepBrowserInBackgroundHelp: '模型激活标签页或打开窗口时，不把浏览器拉到前台。截图仍需要窗口聚焦，失败时也不会抢焦点。默认开启。',
     screenshotEnhancement: '截图增强模式',
-    screenshotEnhancementHelp: '当文本无法描述页面时允许 browser_take_screenshot。默认关闭。',
+    screenshotEnhancementHelp: '当文本无法描述页面时允许 browser_screenshot。默认关闭。',
     automationSignalsProbe: '自动化信号探针',
     automationSignalsProbeHelp: '在「正在控制」下显示 1–5 风险提示，并允许 browser_automation_signals。不是结论。默认关闭。',
     stealthMode: '隐身输入',

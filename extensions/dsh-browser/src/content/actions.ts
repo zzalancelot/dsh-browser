@@ -477,6 +477,8 @@ export interface ActionContext {
   includePageDelta?: boolean
   /** Chrome frame id used when rendering snapshot refs. */
   frameId?: number
+  /** Opt-in Feishu document/table handling. */
+  allowFeishuTools?: boolean
 }
 
 /** Run one named action with its args. */
@@ -525,10 +527,10 @@ export async function runAction(action: string, args: Record<string, unknown>, c
       return reloadAction()
     case 'browser_get_text':
       return getTextAction(args)
+    case 'browser_feishu':
     case 'browser_feishu_markdown':
-      return feishuMarkdownAction(args, ctx)
     case 'browser_feishu_table':
-      return feishuTableAction(args, ctx)
+      return feishuAction(action, args, ctx)
     case 'browser_wait':
       return waitAction(args, ctx)
     case 'browser_automation_signals':
@@ -548,7 +550,7 @@ function snapshotAction(args: Record<string, unknown>, ctx: ActionContext): Acti
     try {
       const query = parseLocatorQuery(args.query)
       const found = findElements(query)
-      return { text: renderFound(found, query, (el) => ctx.ids.indexOf(el)) }
+      return { text: renderFound(found, query, (el) => ctx.ids.indexOf(el), ctx.frameId) }
     } catch (error: unknown) {
       if (error instanceof LocatorError) throw new ActionError('bad-args', error.message)
       throw error instanceof Error ? error : new ActionError('action-failed', String(error))
@@ -677,8 +679,8 @@ async function clickAction(args: Record<string, unknown>, ctx: ActionContext): P
     setTimeout(() => { el.click() }, 0)
     return { text: `Clicked link ${label}. The link may open outside the controlled frame.` }
   }
-  if (el instanceof HTMLButtonElement && el.disabled) {
-    throw new ActionError('action-failed', `Button ${label} is disabled.`)
+  if (el.matches(':disabled') || el.closest('button:disabled') !== null) {
+    throw new ActionError('action-failed', `Element ${label} is disabled.`)
   }
   const clicks = args.doubleClick === true || args.action === 'dblclick' || args.clicks === 2 ? 2 : 1
   const pageClicked = el instanceof HTMLElement && await dispatchPageVisiblePointer(el, {
@@ -961,7 +963,7 @@ async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Pr
   if (!focusedOnly && target?.skipScroll !== true) {
     scrollTargetIntoView(el)
   }
-  if (isFeishuDocPage() && feishuCellEditor(el) !== null) {
+  if (ctx.allowFeishuTools !== false && isFeishuDocPage() && feishuCellEditor(el) !== null) {
     await ensureFeishuEditable()
     const cell = feishuCellEditor(el)
     if (cell === null) throw new ActionError('action-failed', `Element ${label} is not a Feishu table cell.`)
@@ -1329,6 +1331,28 @@ async function getTextAction(args: Record<string, unknown>): Promise<ActionResul
   return { text: truncated.text + (truncated.truncated > 0 ? `\n(Truncated ${truncated.truncated} characters.)` : '') }
 }
 
+/** One Feishu tool: document Markdown, or a table when the action names a table. */
+async function feishuAction(name: string, args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  const action = typeof args.action === 'string' ? args.action : undefined
+  const table = name === 'browser_feishu_table'
+    || action === 'read_table'
+    || action === 'set_cell'
+    || action === 'insert_row'
+    || action === 'insert_column'
+    || action === 'delete_row'
+    || action === 'delete_column'
+  if (table) {
+    const tableArgs = action === 'read_table' || (name === 'browser_feishu_table' && action === undefined)
+      ? { ...args, action: 'read' }
+      : args
+    return feishuTableAction(tableArgs, ctx)
+  }
+  if (name === 'browser_feishu' && action !== 'read' && action !== 'write' && action !== undefined) {
+    throw new ActionError('bad-args', 'action must be read, write, read_table, set_cell, insert_row, insert_column, delete_row, or delete_column.')
+  }
+  return feishuMarkdownAction(args, ctx)
+}
+
 /**
  * Feishu/Lark cloud-doc Markdown read/write (path C: browser DOM + paste).
  * action=read converts the visible doc (or current selection) to Markdown.
@@ -1546,22 +1570,6 @@ async function clickFeishuTableControl(target: HTMLElement, args: Record<string,
     button: pointerButton(args.button),
   }), false)
   if (!clicked) await synthesizePointerClick(target, args)
-}
-
-async function hoverElement(el: HTMLElement): Promise<void> {
-  const rect = el.getBoundingClientRect()
-  const init: MouseEventInit = {
-    bubbles: true,
-    cancelable: true,
-    composed: true,
-    clientX: rect.left + Math.max(rect.width / 2, 0),
-    clientY: rect.top + Math.max(rect.height / 2, 0),
-  }
-  dispatchPointer(el, 'pointerover', init)
-  el.dispatchEvent(new MouseEvent('mouseover', init))
-  dispatchPointer(el, 'pointermove', init)
-  el.dispatchEvent(new MouseEvent('mousemove', init))
-  await waitForPageSettled(ACTION_SETTLE)
 }
 
 async function writeFeishuCell(editor: HTMLElement, text: string, replace: boolean): Promise<void> {

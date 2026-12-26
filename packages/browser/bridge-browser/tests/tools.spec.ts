@@ -24,28 +24,9 @@ describe('registerBrowserTools', () => {
     return { ctx, bridge, requestTool, registered }
   }
 
-  it('hides debugger-backed input until that capability is offered', () => {
+  it('registers the grouped browser tool set', () => {
     const { ctx, bridge, registered } = makeHarness()
-    registerBrowserTools(ctx, bridge, { toolTimeoutMs: 1_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60 })
-    const names = registered.map((entry) => entry.name)
-    expect(names).not.toContain('browser_upload')
-    const type = registered.find((entry) => entry.name === 'browser_type')!.definition.parameters as { properties: Record<string, unknown> }
-    const press = registered.find((entry) => entry.name === 'browser_press_key')!.definition.parameters as { properties: Record<string, unknown> }
-    const clipboard = registered.find((entry) => entry.name === 'browser_clipboard')!.definition as {
-      description: string
-      parameters: { properties: Record<string, unknown> }
-    }
-    expect(type.properties.trusted).toBeUndefined()
-    expect(type.properties.mode).toBeUndefined()
-    expect(press.properties.trusted).toBeUndefined()
-    expect(clipboard.parameters.properties.method).toBeUndefined()
-    expect(clipboard.description).not.toMatch(/method=system|debugger|developer tools/i)
-    expect(String(registered.find((entry) => entry.name === 'browser_type')!.definition.description)).not.toMatch(/trusted|debugger|keystrokes/i)
-  })
-
-  it('registers the full v1 tool set', () => {
-    const { ctx, bridge, registered } = makeHarness()
-    const disposers = registerBrowserTools(ctx, bridge, { toolTimeoutMs: 1_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60, debuggerInput: true })
+    const disposers = registerBrowserTools(ctx, bridge, { debuggerInput: true, toolTimeoutMs: 1_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60 })
     expect(registered.map((r) => r.name).sort()).toEqual([...BROWSER_TOOL_NAMES].sort())
     expect(disposers.size).toBe(BROWSER_TOOL_NAMES.length)
     for (const dispose of disposers.values()) dispose()
@@ -56,8 +37,8 @@ describe('registerBrowserTools', () => {
     registerBrowserTools(ctx, bridge, { toolTimeoutMs: 1_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60 })
     const tool = registered.find((r) => r.name === 'browser_click')!
     const exec = { signal: new AbortController().signal }
-    const result = await (tool.definition.execute as (args: unknown, e: { signal: AbortSignal }) => Promise<unknown>)({ ref: 'e3', frame: 7 }, exec)
-    expect(requestTool).toHaveBeenCalledWith('browser_click', { ref: 'e3', frame: 7 }, exec.signal, 1_000)
+    const result = await (tool.definition.execute as (args: unknown, e: { signal: AbortSignal }) => Promise<unknown>)({ index: 3, frame: 7 }, exec)
+    expect(requestTool).toHaveBeenCalledWith('browser_click', { index: 3, frame: 7 }, exec.signal, 1_000)
     expect(result).toEqual({ text: 'ok' })
   })
 
@@ -70,11 +51,11 @@ describe('registerBrowserTools', () => {
       agent: { id: 'session-browser' },
     }
 
-    await (tool.definition.execute as (args: unknown, e: typeof exec) => Promise<unknown>)({ ref: 'e3' }, exec)
+    await (tool.definition.execute as (args: unknown, e: typeof exec) => Promise<unknown>)({ index: 3 }, exec)
 
     expect(requestTool).toHaveBeenCalledWith(
       'browser_click',
-      { ref: 'e3' },
+      { index: 3 },
       exec.signal,
       1_000,
       'session-browser',
@@ -86,12 +67,12 @@ describe('registerBrowserTools', () => {
     registerBrowserTools(ctx, bridge, { toolTimeoutMs: 1_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60 })
     const tool = registered.find((r) => r.name === 'browser_snapshot')!
     const exec = { signal: new AbortController().signal }
-    await (tool.definition.execute as (args: unknown, e: { signal: AbortSignal }) => Promise<unknown>)({ includeDiff: true }, exec)
-    expect(requestTool).toHaveBeenLastCalledWith('browser_snapshot', { includeDiff: true }, exec.signal, 1_000)
+    await (tool.definition.execute as (args: unknown, e: { signal: AbortSignal }) => Promise<unknown>)({ delta: true }, exec)
+    expect(requestTool).toHaveBeenLastCalledWith('browser_snapshot', { delta: true }, exec.signal, 1_000)
     await (tool.definition.execute as (args: unknown, e: { signal: AbortSignal }) => Promise<unknown>)({}, exec)
     expect(requestTool).toHaveBeenLastCalledWith('browser_snapshot', {}, exec.signal, 1_000)
-    await (tool.definition.execute as (args: unknown, e: { signal: AbortSignal }) => Promise<unknown>)({ includeDiff: true, selector: 'main' }, exec)
-    expect(requestTool).toHaveBeenLastCalledWith('browser_snapshot', { includeDiff: true, selector: 'main' }, exec.signal, 1_000)
+    await (tool.definition.execute as (args: unknown, e: { signal: AbortSignal }) => Promise<unknown>)({ delta: true, region: 'main' }, exec)
+    expect(requestTool).toHaveBeenLastCalledWith('browser_snapshot', { delta: true, region: 'main' }, exec.signal, 1_000)
   })
 
   it('executes every remaining tool with mapped args', async () => {
@@ -103,15 +84,15 @@ describe('registerBrowserTools', () => {
       await (byName.get(name)!.execute as (a: unknown, e: { signal: AbortSignal }) => Promise<unknown>)(args, exec)
     }
 
-    await run('browser_type', { ref: 'e2', text: 'hello' })
-    expect(requestTool).toHaveBeenLastCalledWith('browser_type', { ref: 'e2', text: 'hello' }, exec.signal, 1_000)
-    await run('browser_type', { ref: 'e2', text: 'hello', clear: true })
-    expect(requestTool).toHaveBeenLastCalledWith('browser_type', { ref: 'e2', text: 'hello', clear: true }, exec.signal, 1_000)
-    await run('browser_type', { ref: 'e2', frame: 4, text: 'inside frame' })
-    expect(requestTool).toHaveBeenLastCalledWith('browser_type', { ref: 'e2', frame: 4, text: 'inside frame' }, exec.signal, 1_000)
+    await run('browser_type', { index: 2, text: 'hello' })
+    expect(requestTool).toHaveBeenLastCalledWith('browser_type', { index: 2, text: 'hello' }, exec.signal, 1_000)
+    await run('browser_type', { index: 2, text: 'hello', replace: true })
+    expect(requestTool).toHaveBeenLastCalledWith('browser_type', { index: 2, text: 'hello', replace: true }, exec.signal, 1_000)
+    await run('browser_type', { index: 2, frame: 4, text: 'inside frame' })
+    expect(requestTool).toHaveBeenLastCalledWith('browser_type', { index: 2, frame: 4, text: 'inside frame' }, exec.signal, 1_000)
 
-    await run('browser_press_key', { key: 'Enter' })
-    expect(requestTool).toHaveBeenLastCalledWith('browser_press_key', { key: 'Enter' }, exec.signal, 1_000)
+    await run('browser_press', { key: 'Enter' })
+    expect(requestTool).toHaveBeenLastCalledWith('browser_press', { key: 'Enter' }, exec.signal, 1_000)
 
     await run('browser_scroll', { direction: 'down', amount: 200 })
     expect(requestTool).toHaveBeenLastCalledWith('browser_scroll', { direction: 'down', amount: 200 }, exec.signal, 1_000)
@@ -122,27 +103,43 @@ describe('registerBrowserTools', () => {
 
     await run('browser_navigate', { url: 'https://example.com' })
     expect(requestTool).toHaveBeenLastCalledWith('browser_navigate', { url: 'https://example.com' }, exec.signal, 1_000)
-    await run('browser_tabs', { action: 'new', url: 'https://example.com/new' })
-    expect(requestTool).toHaveBeenLastCalledWith('browser_tabs', { action: 'new', url: 'https://example.com/new' }, exec.signal, 1_000)
-    await run('browser_tabs', { action: 'new', url: 'https://example.com/bg', active: false })
+    await run('browser_tabs', { action: 'open', url: 'https://example.com/new' })
+    expect(requestTool).toHaveBeenLastCalledWith('browser_open_tab', { url: 'https://example.com/new' }, exec.signal, 1_000)
+    await run('browser_tabs', { action: 'open', url: 'https://example.com/bg', activate: false })
     expect(requestTool).toHaveBeenLastCalledWith(
-      'browser_tabs',
-      { action: 'new', url: 'https://example.com/bg', active: false },
+      'browser_open_tab',
+      { url: 'https://example.com/bg', active: false },
       exec.signal,
       1_000,
     )
 
     await run('browser_tabs', { action: 'list' })
-    expect(requestTool).toHaveBeenLastCalledWith('browser_tabs', { action: 'list' }, exec.signal, 1_000)
-    await run('browser_tabs', { action: 'select', tabId: 17 })
-    expect(requestTool).toHaveBeenLastCalledWith('browser_tabs', { action: 'select', tabId: 17 }, exec.signal, 1_000)
+    expect(requestTool).toHaveBeenLastCalledWith('browser_list_tabs', {}, exec.signal, 1_000)
+    await run('browser_tabs', { action: 'follow', tabId: 17 })
+    expect(requestTool).toHaveBeenLastCalledWith('browser_follow_tab', { tabId: 17 }, exec.signal, 1_000)
+    await run('browser_tabs', { action: 'follow', tabId: 17, activate: true })
+    expect(requestTool).toHaveBeenLastCalledWith('browser_follow_tab', { tabId: 17, activate: true }, exec.signal, 1_000)
     await run('browser_tabs', { action: 'close', tabId: 18 })
-    expect(requestTool).toHaveBeenLastCalledWith('browser_tabs', { action: 'close', tabId: 18 }, exec.signal, 1_000)
+    expect(requestTool).toHaveBeenLastCalledWith('browser_close_tab', { tabId: 18 }, exec.signal, 1_000)
 
-    for (const name of ['browser_navigate_back', 'browser_forward', 'browser_reload'] as const) {
-      await run(name, {})
+    for (const name of ['browser_back', 'browser_forward', 'browser_reload'] as const) {
+      await run('browser_navigate', { action: name.slice('browser_'.length) })
       expect(requestTool).toHaveBeenLastCalledWith(name, {}, exec.signal, 1_000)
     }
+
+    await run('browser_navigate', { action: 'goto', url: 'https://example.com' })
+    expect(requestTool).toHaveBeenLastCalledWith('browser_navigate', { url: 'https://example.com' }, exec.signal, 1_000)
+
+    requestTool.mockClear()
+    for (const invalid of [{}, { action: 'open' }, { action: 'open', url: 'file:///etc' }, { action: 'close' },
+      { action: 'close', tabId: -1 }, { action: 'follow', tabId: 1.5 }, { action: 'close', tabId: 1, url: 'https://example.com' },
+      { action: 'constructor' }]) {
+      await expect(run('browser_tabs', invalid)).rejects.toThrow()
+    }
+    for (const invalid of [{}, { action: 'back', url: 'https://example.com' }, { action: 'close' }, { url: 'javascript:void(0)' }]) {
+      await expect(run('browser_navigate', invalid)).rejects.toThrow()
+    }
+    expect(requestTool).not.toHaveBeenCalled()
 
     await run('browser_get_text', { selector: '#main' })
     expect(requestTool).toHaveBeenLastCalledWith('browser_get_text', { selector: '#main' }, exec.signal, 1_000)
@@ -172,10 +169,10 @@ describe('registerBrowserTools', () => {
       required?: string[]
     }
     // 元素编号和 selector 互斥，由扩展验证实际目标。
-    expect(click.properties.ref).toBeDefined()
+    expect(click.properties.index).toBeDefined()
     expect(click.properties.selector).toBeDefined()
-    expect(click.properties.doubleClick).toBeDefined()
-    expect(click.required ?? []).not.toContain('ref')
+    expect(click.properties.action).toBeDefined()
+    expect(click.required ?? []).not.toContain('index')
   })
 
   it('declares cooperative timeoutMs on every tool', () => {
@@ -200,19 +197,21 @@ describe('registerBrowserTools', () => {
     const { ctx, bridge, registered } = makeHarness()
     registerBrowserTools(ctx, bridge, { toolTimeoutMs: 5_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60 })
     const descriptionChars = registered.reduce((sum, { definition }) => sum + String(definition.description).length, 0)
-    expect(descriptionChars / registered.length).toBeLessThan(220)
-    expect(descriptionChars).toBeLessThan(5_500)
+    expect(descriptionChars / registered.length).toBeLessThan(170)
+    expect(descriptionChars).toBeLessThan(1_200)
+    const schemas = registered.map(({ name, definition: { description, parameters } }) => ({ name, description, parameters }))
+    expect(JSON.stringify(schemas).length).toBeLessThan(7_000)
   })
 
   it('exposes optional frame routing on frame-local tools only', () => {
     const { ctx, bridge, registered } = makeHarness()
-    registerBrowserTools(ctx, bridge, { toolTimeoutMs: 5_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60, debuggerInput: true })
+    registerBrowserTools(ctx, bridge, { debuggerInput: true, toolTimeoutMs: 5_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60 })
     const byName = new Map(registered.map((entry) => [entry.name, entry.definition]))
-    for (const name of ['browser_snapshot', 'browser_click', 'browser_type', 'browser_press_key', 'browser_scroll', 'browser_get_text', 'browser_wait', 'browser_clipboard', 'browser_upload', 'browser_fill', 'browser_hover']) {
+    for (const name of ['browser_snapshot', 'browser_click', 'browser_type', 'browser_press', 'browser_scroll', 'browser_get_text', 'browser_wait', 'browser_clipboard', 'browser_upload']) {
       const params = byName.get(name)!.parameters as { properties: { frame?: { type?: unknown } } }
       expect(params.properties.frame?.type).toBe('number')
     }
-    for (const name of ['browser_navigate', 'browser_tabs', 'browser_navigate_back', 'browser_forward', 'browser_reload']) {
+    for (const name of ['browser_navigate', 'browser_tabs']) {
       const params = byName.get(name)!.parameters as { properties: { frame?: unknown } }
       expect(params.properties.frame).toBeUndefined()
     }
@@ -220,7 +219,7 @@ describe('registerBrowserTools', () => {
 
   it('declares the input-layer tools and their payload schemas', () => {
     const { ctx, bridge, registered } = makeHarness()
-    registerBrowserTools(ctx, bridge, { toolTimeoutMs: 5_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60, debuggerInput: true })
+    registerBrowserTools(ctx, bridge, { debuggerInput: true, toolTimeoutMs: 5_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60 })
     const byName = new Map(registered.map((entry) => [entry.name, entry.definition]))
     const clipboard = byName.get('browser_clipboard')!.parameters as {
       properties: Record<string, { type?: unknown; enum?: unknown[] }>
@@ -237,17 +236,19 @@ describe('registerBrowserTools', () => {
     const snapshot = byName.get('browser_snapshot')!.parameters as { properties: Record<string, { type?: unknown }> }
     expect(snapshot.properties.query).toMatchObject({ type: 'object' })
     expect(snapshot.properties.frame).toMatchObject({ type: 'number' })
-    const tabs = byName.get('browser_tabs')!.parameters as { properties: Record<string, unknown>; required?: string[] }
-    expect(tabs.properties.activate).toBeDefined()
-    expect(tabs.required).toContain('action')
+    const follow = byName.get('browser_tabs')!.parameters as { properties: Record<string, unknown> }
+    expect(follow.properties.activate).toBeDefined()
+    expect(follow).toMatchObject({ required: ['action'], properties: { action: { enum: ['list', 'open', 'follow', 'close'] } } })
+    expect(byName.get('browser_navigate')!.parameters).toMatchObject({
+      properties: { action: { enum: ['goto', 'back', 'forward', 'reload'] } },
+    })
     const scroll = byName.get('browser_scroll')!.parameters as { properties: Record<string, unknown>; required?: string[] }
-    expect(scroll.properties.scrollIntoView).toBeDefined()
-    expect(scroll.properties.ref).toBeDefined()
+    expect(scroll.required).toContain('direction')
   })
 
   it('validates upload paths on the host before dispatching', async () => {
     const { ctx, bridge, requestTool, registered } = makeHarness()
-    registerBrowserTools(ctx, bridge, { toolTimeoutMs: 1_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60, debuggerInput: true })
+    registerBrowserTools(ctx, bridge, { debuggerInput: true, toolTimeoutMs: 1_000, snapshotMaxChars: 12_000, maxInteractiveItems: 60 })
     const tool = registered.find((r) => r.name === 'browser_upload')!
     const exec = { signal: new AbortController().signal }
     const run = tool.definition.execute as (args: unknown, e: { signal: AbortSignal }) => Promise<unknown>

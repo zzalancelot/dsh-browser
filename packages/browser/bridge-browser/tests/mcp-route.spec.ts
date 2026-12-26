@@ -90,7 +90,7 @@ describe('handleMcpBody', () => {
     }, JSON.stringify({
       op: 'call',
       leaseId: '22222222-2222-4222-8222-222222222222',
-      name: 'browser_press',
+      name: 'browser_not_a_tool',
       args: {},
     }), new AbortController().signal)
     expect(reply.status).toBe(400)

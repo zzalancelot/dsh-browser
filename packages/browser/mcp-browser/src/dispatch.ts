@@ -58,21 +58,44 @@ export async function dispatchTool(
   }
   if (tool.name === 'browser_lease_release') return release(client, session)
   if (!tool.requiresLease || !isPhase1ToolName(tool.name)) return { isError: true, text: 'unknown tool' }
-  const name: Phase1ToolName = tool.name
+  const translated = translateGroupedCall(tool.name, args)
+  if ('error' in translated) return { isError: true, text: translated.error }
+  const name: Phase1ToolName = translated.name
   const ready = await ensureLease(client, session)
   if (ready !== undefined) return fail(ready)
   const leaseId = session.leaseId
   if (leaseId === undefined) return { isError: true, text: 'lease expired' }
-  const called = await client.call(leaseId, name, args, signal, timeoutMs)
+  const called = await client.call(leaseId, name, translated.args, signal, timeoutMs)
   if (!called.ok && called.code === 'lease-expired') {
     delete session.leaseId
     const again = await ensureLease(client, session)
     if (again !== undefined) return fail(again)
     const retriedId = session.leaseId
     if (retriedId === undefined) return { isError: true, text: 'lease expired' }
-    return toReply(await client.call(retriedId, name, args, signal, timeoutMs))
+    return toReply(await client.call(retriedId, name, translated.args, signal, timeoutMs))
   }
   return toReply(called)
+}
+
+/** Map grouped public tools onto the extension wire operations. */
+function translateGroupedCall(
+  name: string,
+  args: Record<string, unknown>,
+): { name: Phase1ToolName; args: Record<string, unknown> } | { error: string } {
+  if (name !== 'browser_navigate') {
+    if (!isPhase1ToolName(name)) return { error: 'unknown tool' }
+    return { name, args }
+  }
+  const action = args.action === undefined ? 'goto' : args.action
+  if (action === 'goto') {
+    if (typeof args.url !== 'string' || args.url.trim() === '') return { error: 'goto requires url' }
+    return { name: 'browser_navigate', args: { url: args.url } }
+  }
+  if (args.url !== undefined) return { error: 'Only goto accepts url.' }
+  if (action === 'back') return { name: 'browser_back', args: {} }
+  if (action === 'forward') return { name: 'browser_forward', args: {} }
+  if (action === 'reload') return { name: 'browser_reload', args: {} }
+  return { error: 'Unknown navigation action.' }
 }
 
 async function release(client: GateClient, session: McpSession): Promise<ToolReply> {

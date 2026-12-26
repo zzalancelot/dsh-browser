@@ -204,11 +204,11 @@ describe('Feishu write target', () => {
   })
 })
 
-describe('browser_feishu_markdown action', () => {
+describe('browser_feishu document action', () => {
   it('rejects non-Feishu pages', async () => {
     stubLocation('https://example.com/page')
     document.body.innerHTML = '<div id="docx"><p>x</p></div>'
-    await expect(runAction('browser_feishu_markdown', { action: 'read' }, { ids: emptyIds(), budget: BUDGET }))
+    await expect(runAction('browser_feishu', { action: 'read' }, { ids: emptyIds(), budget: BUDGET }))
       .rejects.toMatchObject({ code: 'action-failed' })
   })
 
@@ -220,9 +220,26 @@ describe('browser_feishu_markdown action', () => {
         <p data-block-type="paragraph">Body text</p>
       </div>
     `
-    const result = await runAction('browser_feishu_markdown', { action: 'read' }, { ids: emptyIds(), budget: BUDGET })
+    const result = await runAction('browser_feishu', { action: 'read' }, { ids: emptyIds(), budget: BUDGET })
     expect(result.text).toContain('## Section')
     expect(result.text).toContain('Body text')
+  })
+
+  it('does not collapse a multi-block document containing a checkbox into one todo', async () => {
+    stubLocation('https://my.feishu.cn/docx/DocId')
+    document.body.innerHTML = `
+      <div id="docx">
+        <div>
+          <h2>Title</h2>
+          <p data-block-type="paragraph">Paragraph</p>
+          <div data-block-type="todo"><input type="checkbox" checked />Task one</div>
+        </div>
+      </div>
+    `
+    const result = await runAction('browser_feishu', { action: 'read' }, { ids: emptyIds(), budget: BUDGET })
+    expect(result.text).toContain('## Title')
+    expect(result.text).toContain('Paragraph')
+    expect(result.text).toContain('- [x] Task one')
   })
 
   it('pastes Markdown into the focused editor', async () => {
@@ -241,7 +258,7 @@ describe('browser_feishu_markdown action', () => {
       event.preventDefault()
     })
     const result = await runAction(
-      'browser_feishu_markdown',
+      'browser_feishu',
       { action: 'write', markdown: '# Hello\n\nworld' },
       { ids: emptyIds(), budget: BUDGET },
     )
@@ -280,7 +297,7 @@ describe('browser_feishu_markdown action', () => {
       throw new Error('title should not receive the paste')
     })
     const result = await runAction(
-      'browser_feishu_markdown',
+      'browser_feishu',
       { action: 'write', markdown: '## md-write-probe' },
       { ids: emptyIds(), budget: BUDGET },
     )
@@ -299,7 +316,6 @@ describe('browser_feishu_markdown action', () => {
         </div>
       </div>
     `
-    const line = document.getElementById('line')!
     const item = document.getElementById('item')!
     let enters = 0
     document.getElementById('docx')!.addEventListener('keydown', (event) => {
@@ -330,7 +346,7 @@ describe('browser_feishu_markdown action', () => {
       event.preventDefault()
     })
     const result = await runAction(
-      'browser_feishu_markdown',
+      'browser_feishu',
       { action: 'write', markdown: '## md-append-probe' },
       { ids: emptyIds(), budget: BUDGET },
     )
@@ -343,7 +359,7 @@ describe('browser_feishu_markdown action', () => {
     stubLocation('https://my.feishu.cn/docx/DocId')
     document.body.innerHTML = '<div id="docx"><div contenteditable="true" id="editor">seed</div></div>'
     await expect(runAction(
-      'browser_feishu_markdown',
+      'browser_feishu',
       { action: 'write', markdown: '## md-write-probe' },
       { ids: emptyIds(), budget: BUDGET },
     )).rejects.toMatchObject({ code: 'action-failed' })
@@ -352,7 +368,7 @@ describe('browser_feishu_markdown action', () => {
   it('requires markdown for write', async () => {
     stubLocation('https://my.feishu.cn/docx/DocId')
     document.body.innerHTML = '<div id="docx"><div contenteditable="true"></div></div>'
-    await expect(runAction('browser_feishu_markdown', { action: 'write' }, { ids: emptyIds(), budget: BUDGET }))
+    await expect(runAction('browser_feishu', { action: 'write' }, { ids: emptyIds(), budget: BUDGET }))
       .rejects.toMatchObject({ code: 'bad-args' })
   })
 })
