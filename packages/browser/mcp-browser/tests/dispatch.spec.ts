@@ -52,6 +52,28 @@ describe('dispatchTool', () => {
     expect(calls).toBe(2)
   })
 
+  it('translates grouped navigate and tabs calls onto extension wire operations', async () => {
+    const seen: Array<{ name: string; args: Record<string, unknown> }> = []
+    const browser = new BrowserGate({
+      requestTool: (name, args) => {
+        seen.push({ name, args })
+        return Promise.resolve({ text: 'ok' })
+      },
+      hasConnection: () => true,
+    }, { maxTimeoutMs: 1000, mintLeaseId: () => 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' })
+    const client = adapter(browser)
+    const session: McpSession = { clientId: CURSOR, label: 'cursor' }
+    const signal = new AbortController().signal
+    await dispatchTool(client, session, 'browser_navigate', { action: 'back' }, signal, 1000)
+    await dispatchTool(client, session, 'browser_tabs', { action: 'open', url: 'https://example.com/new', activate: false }, signal, 1000)
+    await dispatchTool(client, session, 'browser_tabs', { action: 'list' }, signal, 1000)
+    expect(seen).toEqual([
+      { name: 'browser_back', args: {} },
+      { name: 'browser_open_tab', args: { url: 'https://example.com/new', active: false } },
+      { name: 'browser_list_tabs', args: {} },
+    ])
+  })
+
   it('hides the lease id in status, and release is repeatable', async () => {
     const browser = new BrowserGate(connectedTool(), {
       maxTimeoutMs: 1000,

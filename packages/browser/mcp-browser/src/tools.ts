@@ -210,9 +210,30 @@ export const MCP_TOOLS: readonly McpToolSpec[] = [
     requiresLease: true,
   },
   {
+    name: 'browser_upload',
+    description: 'Attach files to a file input by ref, index, or selector.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ...TARGET,
+        paths: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['paths'],
+    },
+    requiresLease: true,
+  },
+  {
     name: 'browser_screenshot',
     description: 'Capture the active HTTP(S) viewport after approval.',
-    inputSchema: EMPTY,
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        format: { type: 'string', enum: ['png', 'jpeg'] },
+        quality: { type: 'number' },
+      },
+    },
     requiresLease: true,
   },
   {

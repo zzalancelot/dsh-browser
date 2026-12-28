@@ -360,12 +360,11 @@ async function mountBridge(
         res.end()
         return
       }
-      const webPort = ctx.webServer.port
       const body = JSON.stringify(bridgeConfigPayload(
         port,
         INSTANCE_INFO,
         beacon !== undefined,
-        beacon !== undefined && typeof webPort === 'number' ? webPort : undefined,
+        webServerOrigin(ctx),
       ))
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
       res.end(body)
@@ -533,18 +532,29 @@ async function mountDiscoveryBeacon(
   }
   let beacon: DiscoveryBeacon | undefined
   await ctx.effect(async () => {
-    const webPort = ctx.webServer.port
     beacon = await startDiscoveryBeacon({
       onUpgrade: (req, socket, head, ifIdle) => { server.handleUpgrade(req, socket, head, ifIdle) },
       ports: resolved.beaconPorts,
       info: INSTANCE_INFO,
-      ...(typeof webPort === 'number' && webPort > 0 ? { hostPort: webPort } : {}),
+      hostOrigin: () => webServerOrigin(ctx),
     })
     const bound = beacon
     ctx.logger.info(`browser bridge: discovery beacon on http://127.0.0.1:${String(bound.port)}${BRIDGE_CONFIG_PATH}`)
     return () => bound.close()
   }, 'bridge-browser: discovery beacon')
   return beacon
+}
+
+/** Current origin of the host webserver, where `/ext/mcp` is served. */
+function webServerOrigin(ctx: Context): string | undefined {
+  const port = ctx.webServer.port
+  if (typeof port !== 'number' || port < 1) return undefined
+  try {
+    return ctx.webServer.getOrigin()
+  } catch {
+    // A bind address without a URL form has no origin to advertise.
+    return undefined
+  }
 }
 
 /** Reject non-loopback or cross-origin browser requests to local composer routes. */

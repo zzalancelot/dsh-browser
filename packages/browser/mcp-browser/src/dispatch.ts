@@ -82,20 +82,50 @@ function translateGroupedCall(
   name: string,
   args: Record<string, unknown>,
 ): { name: Phase1ToolName; args: Record<string, unknown> } | { error: string } {
-  if (name !== 'browser_navigate') {
-    if (!isPhase1ToolName(name)) return { error: 'unknown tool' }
-    return { name, args }
+  if (name === 'browser_navigate') {
+    const action = args.action === undefined ? 'goto' : args.action
+    if (action === 'goto') {
+      if (typeof args.url !== 'string' || args.url.trim() === '') return { error: 'goto requires url' }
+      return { name: 'browser_navigate', args: { url: args.url } }
+    }
+    if (args.url !== undefined) return { error: 'Only goto accepts url.' }
+    if (action === 'back') return { name: 'browser_back', args: {} }
+    if (action === 'forward') return { name: 'browser_forward', args: {} }
+    if (action === 'reload') return { name: 'browser_reload', args: {} }
+    return { error: 'Unknown navigation action.' }
   }
-  const action = args.action === undefined ? 'goto' : args.action
-  if (action === 'goto') {
-    if (typeof args.url !== 'string' || args.url.trim() === '') return { error: 'goto requires url' }
-    return { name: 'browser_navigate', args: { url: args.url } }
+  if (name === 'browser_tabs') {
+    const action = args.action
+    if (action !== 'open' && args.url !== undefined) return { error: 'Only open accepts url.' }
+    if (action !== 'follow' && action !== 'close' && args.tabId !== undefined) return { error: 'Unexpected tabId.' }
+    if (action !== 'open' && action !== 'follow' && args.activate !== undefined) return { error: 'Unexpected activate.' }
+    if (action === 'list') return { name: 'browser_list_tabs', args: {} }
+    if (action === 'open') {
+      if (typeof args.url !== 'string' || args.url.trim() === '') return { error: 'open requires url' }
+      return {
+        name: 'browser_open_tab',
+        args: {
+          url: args.url,
+          ...args.activate !== undefined ? { active: args.activate } : {},
+        },
+      }
+    }
+    if (action === 'follow' || action === 'close') {
+      if (typeof args.tabId !== 'number' || !Number.isSafeInteger(args.tabId) || args.tabId < 0) {
+        return { error: 'Use a tabId from browser_tabs list.' }
+      }
+      return {
+        name: action === 'close' ? 'browser_close_tab' : 'browser_follow_tab',
+        args: {
+          tabId: args.tabId,
+          ...args.activate !== undefined ? { activate: args.activate } : {},
+        },
+      }
+    }
+    return { error: 'Unknown tab action.' }
   }
-  if (args.url !== undefined) return { error: 'Only goto accepts url.' }
-  if (action === 'back') return { name: 'browser_back', args: {} }
-  if (action === 'forward') return { name: 'browser_forward', args: {} }
-  if (action === 'reload') return { name: 'browser_reload', args: {} }
-  return { error: 'Unknown navigation action.' }
+  if (!isPhase1ToolName(name)) return { error: 'unknown tool' }
+  return { name, args }
 }
 
 async function release(client: GateClient, session: McpSession): Promise<ToolReply> {

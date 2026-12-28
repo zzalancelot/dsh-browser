@@ -1,6 +1,6 @@
 # dsh-browser MCP
 
-`dsh-browser-mcp` is one stdio process per IDE. It reads the existing bridge token file and POSTs to the DSH host at `/ext/mcp`. The host forwards eight browser tools to the connected Chrome extension.
+`dsh-browser-mcp` is one stdio process per IDE. It reads the existing bridge token file and POSTs to the DSH host at `/ext/mcp`. The host forwards the grouped browser tools to the connected Chrome extension.
 
 Run the process as the same OS user as DSH. Leave the token in the `ext-bridge-token` file. Do not copy it into IDE config.
 
