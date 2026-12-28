@@ -1,5 +1,5 @@
 # Bilingual consistency record for the repository README files.
 # README.md is the default English page; README.zh.md is its Chinese counterpart.
 # Values are git blob hashes from the last confirmed-consistent review.
-README.md: 98258b61e284a5c3e6fa06afb7ab754fbc31ac63
-README.zh.md: 4589bbde0852aa7ea0f20019a0e8e77b5f445be1
+README.md: 36450742035f8de38e7b5f64a691c2df2c955fd7
+README.zh.md: bd67c8d359f5d6cb0c233ae80f96840c276f2f13

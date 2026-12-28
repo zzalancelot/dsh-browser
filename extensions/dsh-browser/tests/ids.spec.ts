@@ -36,6 +36,7 @@ describe('ElementIds', () => {
   })
 
   it('drops removed elements and appends ids to new ones', () => {
+    setContentPolicy({ writeObservationAttribute: true })
     const ids = new ElementIds()
     const a = document.createElement('button')
     const b = document.createElement('button')
@@ -46,6 +47,8 @@ describe('ElementIds', () => {
     expect(ids.indexOf(b)).toBe(2)
     expect(ids.indexOf(c)).toBe(3)
     expect(ids.elementByIndex(1)).toBeUndefined()
+    expect(a.hasAttribute('data-dsh-el')).toBe(false)
+    expect(b.getAttribute('data-dsh-el')).toBe('2')
   })
 
   it('resolves elements by index', () => {

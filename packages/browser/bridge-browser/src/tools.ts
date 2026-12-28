@@ -105,11 +105,11 @@ export const BROWSER_TOOL_NAMES = [
   'browser_scroll',
   'browser_navigate',
   'browser_tabs',
+  'browser_open_window',
   'browser_get_text',
   'browser_wait',
   'browser_clipboard',
   'browser_upload',
-  'browser_open_window',
   'browser_automation_signals',
 ] as const
 
@@ -367,6 +367,24 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
     },
   })
 
+  const openWindow = (): ToolDefinition => defineTool({
+    name: 'browser_open_window',
+    description: 'Open and control HTTP(S) url in a new window. Prefer browser_tabs for a tab.',
+    parameters: {
+      url: { type: 'string', required: true },
+      focused: { type: 'boolean', description: 'Default true.' },
+    },
+    timeoutMs: options.toolTimeoutMs,
+    output: TEXT_OUTPUT,
+    execute: (args, exec) => {
+      const a = args as { url: string; focused?: boolean }
+      return call(exec, 'browser_open_window', {
+        url: requireUrl(a.url),
+        ...a.focused !== undefined ? { focused: a.focused } : {},
+      })
+    },
+  })
+
   const getText = (): ToolDefinition => defineTool({
     name: 'browser_get_text',
     description: 'Extract page or element text.',
@@ -399,24 +417,6 @@ function defineTools(call: Call, options: BrowserToolsOptions): ToolDefinition[]
       return call(exec, 'browser_wait', {
         ...a.ms !== undefined ? { ms: a.ms } : {},
         ...a.frame !== undefined ? { frame: a.frame } : {},
-      })
-    },
-  })
-
-  const openWindow = (): ToolDefinition => defineTool({
-    name: 'browser_open_window',
-    description: 'Open an HTTP(S) URL in a new window as the controlled target. Prefer browser_tabs for a same-window tab.',
-    parameters: {
-      url: { type: 'string', required: true, description: 'Complete http or https URL.' },
-      focused: { type: 'boolean', description: 'Focus the window when Keep browser in background is off. Defaults true.' },
-    },
-    timeoutMs: options.toolTimeoutMs,
-    output: TEXT_OUTPUT,
-    execute: (args, exec) => {
-      const a = args as { url: string; focused?: boolean }
-      return call(exec, 'browser_open_window', {
-        url: requireUrl(a.url),
-        ...a.focused !== undefined ? { focused: a.focused } : {},
       })
     },
   })

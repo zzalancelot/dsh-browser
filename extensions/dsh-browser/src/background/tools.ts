@@ -163,7 +163,7 @@ export interface TabManagementContext {
   /** Controlled tab for the calling session, when one still exists. */
   controlledTabId?: number
   /** Rebind subsequent tools to one existing tab without activating it. */
-  followTab?: (tab: chrome.tabs.Tab, options?: { activate?: boolean }) => void | Promise<void>
+  followTab?: (tab: chrome.tabs.Tab) => void | Promise<void>
   /** Trusted input, when the platform and the user's browser allow it. */
   input?: InputRuntime
   /** Mark the point after which a state-changing operation cannot be withdrawn. */
@@ -732,6 +732,7 @@ async function prepareInputTarget(
   frame: TabFrame,
   args: Record<string, unknown>,
   select: 'none' | 'contents' | 'end',
+  typing = false,
 ): Promise<void> {
   if (args.index === undefined && args.ref === undefined && typeof args.selector !== 'string') return
   await sendInputSetup(tabId, frame, {
@@ -740,6 +741,7 @@ async function prepareInputTarget(
     ...(typeof args.ref === 'string' ? { ref: args.ref } : {}),
     ...(typeof args.selector === 'string' ? { selector: args.selector } : {}),
     select,
+    ...(typing ? { typing } : {}),
   })
 }
 
@@ -806,7 +808,7 @@ async function trustedType(
   const mode = args.mode === 'keystrokes' ? 'keystrokes' : 'insert'
   const input = requireInput(runtime)
   const selection = replace ? 'contents' : args.mode === 'insert' || args.mode === 'keystrokes' ? 'none' : 'end'
-  await prepareInputTarget(tabId, frame, args, selection)
+  await prepareInputTarget(tabId, frame, args, selection, true)
   await input.run(tabId, async (client) => {
     await withFocusEmulation(client, async () => {
       if (text === '') {
@@ -1071,23 +1073,10 @@ function approvalDisplayUrl(value: string): string {
   }
 }
 
-function requestedActivate(args: Record<string, unknown>): boolean {
-  return args.activate === true
-}
+const BACKGROUND_NOTE = 'Keep browser in background is on, so the browser was not brought to the front.'
+const BACKGROUND_SCREENSHOT_NOTE = 'Keep browser in background is on, so ask the user to bring this page to the front or turn that setting off, then retry.'
 
-/** Honor activate only when background focus suppression is off. */
-function resolveActivateRequest(
-  args: Record<string, unknown>,
-  keepBrowserInBackground?: boolean,
-): boolean {
-  return requestedActivate(args) && keepBrowserInBackground !== true
-}
-
-function tabManagementApproval(
-  call: ToolCall,
-  tab?: chrome.tabs.Tab,
-  keepBrowserInBackground?: boolean,
-): ApprovalPrompt {
+function tabManagementApproval(call: ToolCall, tab?: chrome.tabs.Tab): ApprovalPrompt {
   const locale = getUiLocale()
   if (call.name === 'browser_list_tabs') {
     return {
@@ -1101,13 +1090,11 @@ function tabManagementApproval(
   const url = tab === undefined ? '' : tabUrl(tab)
   const origin = originFromUrl(url)
   const display = approvalDisplayUrl(url)
-  const activate = call.name === 'browser_follow_tab'
-    && resolveActivateRequest(call.args, keepBrowserInBackground)
   return {
     kind: 'action',
     action: call.name,
     summary: call.name === 'browser_follow_tab'
-      ? (activate
+      ? (call.args.activate === true
         ? (locale === 'zh' ? `跟随并切换到标签页 ${tab?.id ?? '?'}：${display}` : `Follow and activate tab ${tab?.id ?? '?'}: ${display}`)
         : (locale === 'zh' ? `跟随标签页 ${tab?.id ?? '?'}：${display}` : `Follow tab ${tab?.id ?? '?'}: ${display}`))
       : (locale === 'zh' ? `关闭标签页 ${tab?.id ?? '?'}：${display}` : `Close tab ${tab?.id ?? '?'}: ${display}`),
@@ -1174,7 +1161,9 @@ async function dispatchTabManagementTool(
   }
   const before = await findTab(tabId)
   if (before === undefined) return unavailable(`Tab ${tabId} is no longer open. Retry browser_tabs action=list.`)
-  const approval = tabManagementApproval(call, before, context.keepBrowserInBackground)
+  const suppressed = call.name === 'browser_follow_tab' && call.args.activate === true && context.keepBrowserInBackground === true
+  if (suppressed) call = { ...call, args: { ...call.args, activate: false } }
+  const approval = tabManagementApproval(call, before)
   const rejected = await authorizeTabManagement(approval, context.unrestrictedAccess, authorize, call, signal)
   if (rejected !== undefined) return rejected
   const current = await findTab(tabId)
@@ -1186,31 +1175,31 @@ async function dispatchTabManagementTool(
 
   if (call.name === 'browser_follow_tab') {
     if (context.followTab === undefined) return unavailable('The browser could not bind the selected tab in this session.')
-    const wantedActivate = requestedActivate(call.args)
-    const activate = resolveActivateRequest(call.args, context.keepBrowserInBackground)
+    const activate = call.args.activate === true
     context.commitAction?.()
+    await context.followTab(current)
     if (activate) {
+      if (current.windowId !== undefined) {
+        try {
+          await chrome.windows.update(current.windowId, { focused: true })
+        } catch {
+          return unavailable(`Tab ${tabId} was followed but its window could not be focused.`)
+        }
+      }
       try {
         await chrome.tabs.update(tabId, { active: true })
-        if (typeof current.windowId === 'number') {
-          await chrome.windows.update(current.windowId, { focused: true })
-        }
-      } catch (error: unknown) {
-        const detail = error instanceof Error ? error.message : String(error)
-        return unavailable(`Tab ${tabId} could not be activated: ${detail}`)
+      } catch {
+        return unavailable(`Tab ${tabId} was followed but could not be activated.`)
       }
-      if (isCancelled(call, signal)) return cancelled()
     }
-    await context.followTab(current, { activate })
-    const suppressed = wantedActivate && !activate
     return {
       ok: true,
       result: {
         text: activate
           ? `Tab ${tabId} is now the controlled and active tab. Call browser_snapshot before operating its page.`
           : suppressed
-            ? `Tab ${tabId} is now the controlled tab without bringing the browser to the front (Keep browser in background is on). Call browser_snapshot before operating its page.`
-            : `Tab ${tabId} is now the controlled tab without changing the visible tab. Call browser_snapshot before operating its page.`,
+            ? `Tab ${tabId} is now the controlled tab. ${BACKGROUND_NOTE} Call browser_snapshot before operating its page.`
+            : `Tab ${tabId} is now the controlled tab. Call browser_snapshot before operating its page.`,
       },
     }
   }
@@ -1284,7 +1273,7 @@ async function dispatchScreenshot(
   call: ToolCall,
   signal?: AbortSignal,
   targetStillAllowed?: () => boolean,
-  keepBrowserInBackground?: boolean,
+  keepBrowserInBackground = false,
 ): Promise<ToolAnswer> {
   if (isCancelled(call, signal)) return cancelled()
   if (targetStillAllowed?.() === false) return targetChanged()
@@ -1301,7 +1290,9 @@ async function dispatchScreenshot(
   if (isCancelled(call, signal)) return cancelled()
   if (targetStillAllowed?.() === false) return targetChanged()
   if (active !== true) {
-    return unavailable('The controlled tab is not the active tab of its window, so its viewport cannot be captured. Activate the tab first, then retry.')
+    return unavailable(keepBrowserInBackground
+      ? `The controlled tab is not the active tab of its window, so its viewport cannot be captured. ${BACKGROUND_SCREENSHOT_NOTE}`
+      : 'The controlled tab is not the active tab of its window, so its viewport cannot be captured. Activate the tab first, then retry.')
   }
   if (windowId === undefined) {
     return unavailable('The controlled tab has no window, so its viewport cannot be captured.')
@@ -1316,8 +1307,8 @@ async function dispatchScreenshot(
     try {
       const win = await windowsApi.get(windowId)
       if (win.focused === false) {
-        return unavailable(keepBrowserInBackground === true
-          ? 'The browser window is not focused, so a captured frame could be stale. Keep browser in background is on, so the window will not be brought to the front. Focus it yourself or turn that setting off, then retry.'
+        return unavailable(keepBrowserInBackground
+          ? `Window unfocused. ${BACKGROUND_SCREENSHOT_NOTE}`
           : 'Window unfocused. Use browser_tabs action=follow with tabId and activate=true.')
       }
     } catch {
@@ -1471,7 +1462,7 @@ export async function dispatchToolCall(
       ?? unavailable('The current page DOM is protected by the browser.')
   }
   if (call.name === 'browser_screenshot') {
-    return await dispatchScreenshot(tab, call, signal, targetStillAllowed, tabManagement.keepBrowserInBackground)
+    return await dispatchScreenshot(tab, call, signal, targetStillAllowed, tabManagement.keepBrowserInBackground === true)
   }
   const prepared = await prepareTabForPageTools(tab.id, tab.url, signal)
   if (prepared === 'loading') {
@@ -1622,6 +1613,14 @@ async function removeCreatedTab(tabId: number): Promise<void> {
   }
 }
 
+async function removeCreatedWindow(windowId: number): Promise<void> {
+  try {
+    await chrome.windows.remove(windowId)
+  } catch {
+    // The window may already have been closed by the user or another tool.
+  }
+}
+
 /**
  * Open a URL in a new tab, then optionally snapshot it once the document is ready.
  * Affinity rebinding is owned by the caller via `bindCreatedTab`.
@@ -1641,14 +1640,16 @@ export async function dispatchOpenTab(
   bindCreatedTab: (tab: chrome.tabs.Tab) => boolean,
   targetStillAllowed: (tabId: number) => boolean,
   commitAction?: () => void,
-  keepBrowserInBackground?: boolean,
+  keepBrowserInBackground = false,
 ): Promise<ToolAnswer> {
   if (isCancelled(call, signal)) return cancelled()
   const parsed = parseHttpUrl(call.args.url)
   if (parsed === undefined) {
     return { ok: false, error: { code: 'action-failed', message: 'url must be a complete http or https URL.' } }
   }
-  const active = call.args.active !== false && keepBrowserInBackground !== true
+  const suppressed = keepBrowserInBackground && call.args.active !== false
+  if (suppressed) call = { ...call, args: { ...call.args, active: false } }
+  const active = call.args.active !== false
 
   const approval = approvalPromptForCall(call, sharePageContent, [])
   if (approval !== undefined) {
@@ -1720,7 +1721,7 @@ export async function dispatchOpenTab(
 
   const status = active
     ? `Opened a new tab at ${parsed.href}.`
-    : `Opened a new background tab at ${parsed.href}.`
+    : `Opened a new background tab at ${parsed.href}.${suppressed ? ` ${BACKGROUND_NOTE}` : ''}`
   if (!ready || sharePageContent === 'off' || isCancelled(call, signal)) {
     return {
       ok: true,
@@ -1750,14 +1751,6 @@ export async function dispatchOpenTab(
   }
 }
 
-async function removeCreatedWindow(windowId: number): Promise<void> {
-  try {
-    await chrome.windows.remove(windowId)
-  } catch {
-    // The window may already have been closed by the user or another tool.
-  }
-}
-
 /**
  * Open a URL in a new browser window, then optionally snapshot it once ready.
  * Affinity rebinding is owned by the caller via `bindCreatedTab`.
@@ -1776,14 +1769,16 @@ export async function dispatchOpenWindow(
   bindCreatedTab: (tab: chrome.tabs.Tab) => boolean,
   targetStillAllowed: (tabId: number) => boolean,
   commitAction?: () => void,
-  keepBrowserInBackground?: boolean,
+  keepBrowserInBackground = false,
 ): Promise<ToolAnswer> {
   if (isCancelled(call, signal)) return cancelled()
   const parsed = parseHttpUrl(call.args.url)
   if (parsed === undefined) {
     return { ok: false, error: { code: 'action-failed', message: 'url must be a complete http or https URL.' } }
   }
-  const focused = call.args.focused !== false && keepBrowserInBackground !== true
+  const suppressed = keepBrowserInBackground && call.args.focused !== false
+  if (suppressed) call = { ...call, args: { ...call.args, focused: false } }
+  const focused = call.args.focused !== false
 
   const approval = approvalPromptForCall(call, sharePageContent, [])
   if (approval !== undefined) {
@@ -1860,7 +1855,7 @@ export async function dispatchOpenWindow(
 
   const status = focused
     ? `Opened a new window at ${parsed.href}.`
-    : `Opened a new background window at ${parsed.href}.`
+    : `Opened a new background window at ${parsed.href}.${suppressed ? ` ${BACKGROUND_NOTE}` : ''}`
   if (!ready || sharePageContent === 'off' || isCancelled(call, signal)) {
     return {
       ok: true,

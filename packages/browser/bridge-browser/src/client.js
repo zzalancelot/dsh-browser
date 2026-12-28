@@ -2,7 +2,8 @@
  * Browser half of `@yuxianglin/dsh-bridge-browser`.
  *
  * When the host plugin is active, this client registers a General-settings row
- * that shows the pasteable bridge WebSocket URL for the Chrome extension.
+ * that shows the pasteable bridge WebSocket URL for the Chrome extension, and
+ * an update check on this plugin's page in the plugin manager.
  */
 window.__ModuleLoader__.load({
   id: '@yuxianglin/dsh-bridge-browser',
@@ -12,9 +13,9 @@ window.__ModuleLoader__.load({
 
     const BRIDGE_PATH = '/ext/bridge'
     const BRIDGE_CONFIG_PATH = '/ext/bridge-config'
-    const BRIDGE_UPDATE_CHECK_PATH = '/ext/bridge-update-check'
     const BRIDGE_BROWSER_PAGES_PATH = '/ext/browser-pages'
     const BRIDGE_BROWSER_READ_PATH = '/ext/browser-read'
+    const BRIDGE_UPDATE_CHECK_PATH = '/ext/bridge-update-check'
     const PACKAGE_NAME = '@yuxianglin/dsh-bridge-browser'
     const ROW_ID = 'bridge-browser'
     const LOCALE_NS = 'bridge-browser'
@@ -36,14 +37,17 @@ window.__ModuleLoader__.load({
         'bridgeToken.copied': '已复制',
         'bridgeToken.loading': '正在读取…',
         'bridgeToken.unavailable': '仅本机可读取 Token（或暂时不可用）',
-        'updateCheck.label': '检查更新',
+        'updateCheck.title': '更新',
+        'updateCheck.help': '检查 GitHub 上是否有比当前安装更新的版本。',
         'updateCheck.action': '检查更新',
+        'updateCheck.retry': '重新检查',
         'updateCheck.checking': '正在检查…',
         'updateCheck.upToDate': '已是最新',
-        'updateCheck.available': '发现更新',
-        'updateCheck.unavailable': '暂时无法检查',
-        'updateCheck.retry': '重新检查',
-        'updateCheck.openCompare': '查看变更',
+        'updateCheck.available': '发现新版本。重新运行安装命令即可更新。',
+        'updateCheck.checkout': '当前从源码 checkout 安装，请在该目录中更新。',
+        'updateCheck.noRecord': '没有找到安装记录。重新运行安装命令后即可检查更新。',
+        'updateCheck.unavailable': '暂时无法检查更新',
+        'updateCheck.compare': '查看变更',
       },
       en: {
         'bridgeAddress.title': 'Browser bridge address',
@@ -59,14 +63,17 @@ window.__ModuleLoader__.load({
         'bridgeToken.copied': 'Copied',
         'bridgeToken.loading': 'Loading…',
         'bridgeToken.unavailable': 'Token is only available on the host (or temporarily unavailable)',
-        'updateCheck.label': 'Check for updates',
+        'updateCheck.title': 'Updates',
+        'updateCheck.help': 'Check whether GitHub has a newer version than this installation.',
         'updateCheck.action': 'Check for updates',
+        'updateCheck.retry': 'Check again',
         'updateCheck.checking': 'Checking…',
         'updateCheck.upToDate': 'Up to date',
-        'updateCheck.available': 'Update available',
-        'updateCheck.unavailable': 'Could not check',
-        'updateCheck.retry': 'Check again',
-        'updateCheck.openCompare': 'View changes',
+        'updateCheck.available': 'A newer version is available. Rerun the install command to update.',
+        'updateCheck.checkout': 'Installed from a source checkout. Update it from that directory.',
+        'updateCheck.noRecord': 'No install record was found. Rerun the install command to enable update checks.',
+        'updateCheck.unavailable': 'Could not check for updates',
+        'updateCheck.compare': 'View changes',
       },
     }
 
@@ -119,18 +126,11 @@ window.__ModuleLoader__.load({
         '.dshBridgeAddressCopy:disabled{cursor:default;opacity:0.6}',
         '.dshBridgePluginSettings{display:flex;flex-direction:column;gap:0;min-width:0}',
         '.dshBridgePluginSettings .dshBridgeAddressRow:last-child{border-bottom:none}',
-        '.dshBridgeUpdateCheck{margin-top:0;padding:0}',
-        '.dshBridgeUpdateCheckRow{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-top:1px solid var(--dsw-alias-border-l2);min-width:0}',
-        '.dshBridgeUpdateCheckLabel{color:var(--dsw-alias-label-secondary);font-size:14px;font-weight:400;line-height:22px;flex:none}',
-        '.dshBridgeUpdateCheckValue{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;flex:1}',
-        '.dshBridgeUpdateCheckStatus{color:var(--dsw-alias-label-primary);font-size:14px;line-height:22px;text-align:right}',
-        '.dshBridgeUpdateCheckStatus[data-kind="muted"]{color:var(--dsw-alias-label-tertiary)}',
-        '.dshBridgeUpdateCheckStatus[data-kind="ok"]{color:var(--dsw-alias-label-primary)}',
-        '.dshBridgeUpdateCheckStatus[data-kind="warn"]{color:var(--dsw-alias-label-primary)}',
-        '.dshBridgeUpdateCheckAction{flex:none;height:auto;padding:0;border:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:22px;cursor:pointer;text-decoration:underline;text-underline-offset:2px}',
-        '.dshBridgeUpdateCheckAction:hover{opacity:0.85}',
-        '.dshBridgeUpdateCheckAction:disabled{cursor:default;opacity:0.55;text-decoration:none}',
-        '.dshBridgeUpdateCheckLink{color:var(--dsw-alias-label-primary);font-size:14px;line-height:22px;text-decoration:underline;text-underline-offset:2px}',
+        '.dshBridgeUpdateCheck{display:flex;flex-direction:column;gap:8px;padding:16px 0;border-top:1px solid var(--dsw-alias-border-l2);min-width:0}',
+        '.dshBridgeUpdateCheck .dshBridgeAddressHelp{margin:0}',
+        '.dshBridgeUpdateCheckBody{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;min-width:0}',
+        '.dshBridgeUpdateCheckStatus{color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px;min-width:0}',
+        '.dshBridgeUpdateCheckLink{color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px;text-decoration:underline;text-underline-offset:2px}',
       ].join('')
       document.head.append(style)
       return () => style.remove()
@@ -212,7 +212,6 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-
 
     function useCopiedFlag() {
       const [copied, setCopied] = React.useState(false)
@@ -316,98 +315,77 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function shortSha(sha) {
-      return typeof sha === 'string' && sha.length > 7 ? sha.slice(0, 7) : sha
+    function updateCheckMessage(result) {
+      if (result.status === 'up-to-date') return 'updateCheck.upToDate'
+      if (result.status === 'update-available') return 'updateCheck.available'
+      if (result.reason === 'checkout') return 'updateCheck.checkout'
+      if (result.reason === 'no-install-info' || result.reason === 'no-commit') return 'updateCheck.noRecord'
+      return 'updateCheck.unavailable'
     }
 
-    function BridgeUpdateCheckSection({ t, subject }) {
-      const [phase, setPhase] = React.useState('idle')
+    function BridgeUpdateCheck({ t }) {
+      const [checking, setChecking] = React.useState(false)
       const [result, setResult] = React.useState(null)
 
       const onCheck = React.useCallback(async () => {
-        setPhase('checking')
+        setChecking(true)
         setResult(null)
         try {
-          const response = await fetch(`${window.location.origin}${BRIDGE_UPDATE_CHECK_PATH}`, {
-            signal: AbortSignal.timeout(10_000),
+          const response = await fetch(bridgeHttpUrl(BRIDGE_UPDATE_CHECK_PATH), {
+            signal: AbortSignal.timeout(12_000),
+            cache: 'no-store',
+            credentials: 'same-origin',
           })
-          if (!response.ok) {
-            setResult({ status: 'unavailable', reason: 'http' })
-            setPhase('done')
-            return
-          }
+          if (!response.ok) throw new Error('update check failed')
           const body = await response.json()
-          setResult(body && typeof body === 'object' ? body : { status: 'unavailable' })
-          setPhase('done')
+          setResult(body !== null && typeof body === 'object' ? body : { status: 'unavailable' })
         } catch {
-          setResult({ status: 'unavailable', reason: 'network' })
-          setPhase('done')
+          setResult({ status: 'unavailable' })
+        } finally {
+          setChecking(false)
         }
       }, [])
 
-      if (subject?.kind !== 'bundle' || subject?.pkg?.name !== PACKAGE_NAME) return null
-
-      let statusKind = 'muted'
-      let statusText = ''
-      let actionLabel = t('updateCheck.action')
-      let compareUrl
-
-      if (phase === 'checking') {
-        statusText = t('updateCheck.checking')
-        actionLabel = ''
-      } else if (phase === 'done' && result) {
-        actionLabel = t('updateCheck.retry')
-        if (result.status === 'up-to-date') {
-          statusKind = 'ok'
-          statusText = `${t('updateCheck.upToDate')} (${shortSha(result.localSha)})`
-        } else if (result.status === 'update-available') {
-          statusKind = 'warn'
-          statusText = `${t('updateCheck.available')} (${shortSha(result.remoteSha)})`
-          compareUrl = typeof result.compareUrl === 'string' ? result.compareUrl : undefined
-        } else {
-          statusText = t('updateCheck.unavailable')
-        }
-      }
+      const status = checking ? t('updateCheck.checking') : result === null ? '' : t(updateCheckMessage(result))
+      const compareUrl = result?.status === 'update-available'
+        && typeof result.compareUrl === 'string'
+        && result.compareUrl.startsWith('https://github.com/')
+        ? result.compareUrl
+        : undefined
 
       return React.createElement(
-        'div',
-        { className: 'dshBridgeUpdateCheck', 'data-plugin-update-check': PACKAGE_NAME },
+        'section',
+        { className: 'dshBridgeUpdateCheck' },
+        React.createElement('div', { className: 'dshBridgeAddressTitle' }, t('updateCheck.title')),
+        React.createElement('p', { className: 'dshBridgeAddressHelp' }, t('updateCheck.help')),
         React.createElement(
           'div',
-          { className: 'dshBridgeUpdateCheckRow' },
-          React.createElement('div', { className: 'dshBridgeUpdateCheckLabel' }, t('updateCheck.label')),
+          { className: 'dshBridgeUpdateCheckBody' },
           React.createElement(
-            'div',
-            { className: 'dshBridgeUpdateCheckValue' },
-            statusText === ''
-              ? null
-              : React.createElement('span', {
-                className: 'dshBridgeUpdateCheckStatus',
-                'data-kind': statusKind,
-              }, statusText),
-            compareUrl === undefined
-              ? null
-              : React.createElement('a', {
-                className: 'dshBridgeUpdateCheckLink',
-                href: compareUrl,
-                target: '_blank',
-                rel: 'noreferrer',
-              }, t('updateCheck.openCompare')),
-            actionLabel === ''
-              ? null
-              : React.createElement(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dshBridgeUpdateCheckAction',
-                  disabled: phase === 'checking',
-                  onClick: () => { void onCheck() },
-                },
-                actionLabel,
-              ),
+            'button',
+            {
+              type: 'button',
+              className: 'dshBridgeAddressCopy',
+              disabled: checking,
+              onClick: () => { void onCheck() },
+            },
+            result === null ? t('updateCheck.action') : t('updateCheck.retry'),
           ),
+          React.createElement('span', { className: 'dshBridgeUpdateCheckStatus', role: 'status' }, status),
+          compareUrl === undefined
+            ? null
+            : React.createElement(
+              'a',
+              { className: 'dshBridgeUpdateCheckLink', href: compareUrl, target: '_blank', rel: 'noreferrer' },
+              t('updateCheck.compare'),
+            ),
         ),
       )
+    }
+
+    function BridgeDetailSection({ t, subject }) {
+      if (subject?.kind !== 'bundle' || subject.pkg?.name !== PACKAGE_NAME) return null
+      return React.createElement(BridgeUpdateCheck, { t })
     }
 
     function browserSectionLabel() {
@@ -560,7 +538,7 @@ window.__ModuleLoader__.load({
         id: 'bridge-browser-update-check',
         order: 20,
         locale: LOCALE_NS,
-      }, BridgeUpdateCheckSection))
+      }, BridgeDetailSection))
       registerBrowserMentionSource(ctx)
     }
 

@@ -55,10 +55,10 @@ Playwright / 扩展的配对耗时比为 **1.24**（95% CI **1.16–1.34**）：
 | 截取可视区域 | `browser_screenshot` | 以 PNG 或 JPEG 截取受控标签页的可视区域，不遮盖字段；除非启用了完全控制，否则需要审批 |
 | 点击 | `browser_click` | 按 ref、编号、选择器或可见文本 `text` 点击；`clicks` 可取 1–3（`clicks: 2` 为双击）；支持鼠标按键和修饰键。嵌套启发式带 `depth`；打开的日期面板会露出 `[overlay]` 选项 |
 | 文本 | `browser_type` | 向目标或当前焦点输入文本（React/Vue 受控组件兼容）；`replace` 清空重填，`submit` 随后按下 Enter，`mode: "insert"` 在光标处插入，开启开发者工具后可用 `mode: "keystrokes"` 逐键输入。隐藏的日期/下拉真实 input 会列出且值被掩码；写入它们不会驱动受控选择器 |
-| 按键 | `browser_press` | 单键或组合键（`modifiers`），可选目标会先聚焦；`action: down/up` 跨调用按住，`repeat` 重复 |
+| 按键 | `browser_press` | 单键或组合键（`modifiers`），可选目标会先聚焦；`action: down/up` 跨调用按住，`repeat` 重复。合成的 Enter 只在页面没有取消该按键时提交输入框所在的表单 |
 | 滚动 | `browser_scroll` | 向上、向下滚动页面或指定 iframe，或滚动到顶部、底部 |
 | 剪贴板 | `browser_clipboard` | `write` 写入系统剪贴板（文本/HTML）；`paste` 以粘贴事件粘贴到页面，开启开发者工具后可用 `method: "system"` 发送真实快捷键 |
-| 文件 | `browser_upload` | 按绝对路径把本机文件附加到 `input[type=file]`（Chrome、Edge，需开启开发者工具） |
+| 文件 | `browser_upload` | 按绝对路径把本机文件附加到 `input[type=file]`（Chrome、Edge，需开启开发者工具）。`browser_type` 遇到 file input 会报错并提示改用本工具 |
 | 页面导航 | `browser_navigate` | 受控标签页内导航。`action` 可选 `goto`（默认，需要 HTTP(S) `url`）、`back`、`forward`、`reload` |
 | 管理标签页 | `browser_tabs` | `action=list` 列出可访问标签页的稳定 ID、标题、URL、窗口/顺序以及活动/受控状态。`open` 用 HTTP(S) `url` 新建并控制标签页。`follow` 和 `close` 需传入列表中的 `tabId`。`activate` 在新建时默认开启，跟随时默认关闭 |
 | 新窗口 | `browser_open_window` | 在新浏览器窗口打开 HTTP(S) 地址并跟随。`focused: false` 时不抢焦点；默认开启的**后台操作浏览器**同样不会抢焦点 |
@@ -87,6 +87,8 @@ Playwright / 扩展的配对耗时比为 **1.24**（95% CI **1.16–1.34**）：
 ### 安装或更新
 
 运行[快速安装命令](#快速安装)即可安装或更新。安装器会在所选浏览器中打开 `edge://extensions` 或 `chrome://extensions`；首次安装时加载 `~/.dsh/browser-extension` 目录，更新后点击**重新加载**。如果 dsh 已在运行，请重启。
+
+如需查看是否有新版本，在 dsh 插件管理器中打开**浏览器桥接**插件并点击**检查更新**。快速安装器会记录下载的提交，检查时将该提交与 GitHub 上的 `main` 分支比较。
 
 安装器会在 Windows、macOS 和 Linux 上检测 Chrome、Edge、Chromium。检测到多个浏览器时，会请你选择，并保存选择供后续更新使用。非交互安装遇到多个浏览器时，需要设置 `DSH_BROWSER=edge`、`chrome` 或 `chromium`。指定 Edge 的方法：
 
@@ -148,7 +150,7 @@ cd ~/.dsh/dsh-browser && pnpm start
 npx @deepseek-ai/dsh@0.4.0-rc.1 web
 ```
 
-Chrome 和 Edge 本机使用无需配置；Firefox 需要填写上述本地桥 token。打开页面，点击 DeepSeek 鲸鱼图标，等待侧边栏显示**已连接**。已有 HTTP(S) 标签页会在第一次操作时自动加载。在浏览器受保护页面和扩展商店中，模型可以读取标签页元数据，并通过浏览器级能力导航到 HTTP(S)、后退、前进和刷新，但不能读取或操作受保护页面的 DOM。
+Chrome 和 Edge 本机使用无需配置；Firefox 需要填写上述本地桥 token。打开页面，点击 DeepSeek 鲸鱼图标，等待侧边栏显示**已连接**。已有 HTTP(S) 标签页会在第一次操作时自动加载。在浏览器受保护页面和扩展商店中，模型可以读取标签页元数据，并通过浏览器级能力导航到 HTTP(S)、后退、前进和刷新，但不能读取或操作受保护页面的 DOM。可在扩展设置的**字号**中调整侧栏文字大小，各档字号下设置项的说明文字都显示在标题下方。
 
 在 Windows 上，安装器还会注册原生消息宿主。右键点击扩展的工具栏图标，选择**启动 dsh 服务**或**停止 dsh 服务**即可控制本地服务。详见[原生服务控制](native-host/README.md)。
 
@@ -212,6 +214,6 @@ pnpm --filter dsh-browser-extension run test
 
 - 助手读取的页面文字和你发送的附件会交给当前选择的模型。
 - 页面内容共享可以选择**自动共享**（默认）、**每次询问**或**关闭**。
-- 文本快照会遮盖密码和卡号值；截图保留可见像素，不会遮盖字段。
+- 文本快照会遮盖密码、卡号、一次性验证码、令牌和 API 密钥；截图保留可见像素，不会遮盖字段。
 - 页面操作默认需要审批。你可以信任指定网站，或开启**允许模型完全控制浏览器**。开发者工具需要单独授权。
-- 切换标签页后，助手会询问接下来操作哪个页面。关闭**切换标签页时询问**后，助手会留在原页面。
+- 切换标签页后，助手会询问接下来操作哪个页面。关闭**切换标签页时询问**后，助手会留在原页面。受控页面就是当前页面时，侧栏的**正在控制**条会显示它的标题和域名。

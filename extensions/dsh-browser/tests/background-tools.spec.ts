@@ -425,7 +425,7 @@ describe('dispatchToolCall', () => {
     expect(chromeMock.sendMessage).not.toHaveBeenCalled()
   })
 
-  it('lists open tabs, switches to a selected tab by default, and closes without activating when requested', async () => {
+  it('lists, follows, and closes selected tabs without activating them', async () => {
     const tabs = [
       managedTab(11, { active: true, title: 'Inbox', url: 'https://mail.example/inbox' }),
       managedTab(12, { windowId: 2, title: 'Docs', url: 'https://docs.example/guide' }),
@@ -450,35 +450,17 @@ describe('dispatchToolCall', () => {
     await expect(dispatchToolCall(
       { id: 'follow-tab', name: 'browser_follow_tab', args: { tabId: 12 } },
       'auto', undefined, authorize, undefined, undefined, undefined, context,
-    )).resolves.toMatchObject({
-      ok: true,
-      result: { text: expect.stringContaining('without changing the visible tab') },
-    })
-    expect(followTab).toHaveBeenCalledWith(expect.objectContaining({ id: 12 }), { activate: false })
+    )).resolves.toMatchObject({ ok: true })
+    expect(followTab).toHaveBeenCalledWith(expect.objectContaining({ id: 12 }))
     expect(chromeMock.update).not.toHaveBeenCalled()
-    expect(chromeMock.windowsUpdate).not.toHaveBeenCalled()
-
-    followTab.mockClear()
-    chromeMock.update.mockClear()
-    chromeMock.windowsUpdate.mockClear()
-    await expect(dispatchToolCall(
-      { id: 'follow-background', name: 'browser_follow_tab', args: { tabId: 12, activate: false } },
-      'auto', undefined, authorize, undefined, undefined, undefined, context,
-    )).resolves.toMatchObject({
-      ok: true,
-      result: { text: expect.stringContaining('without changing the visible tab') },
-    })
-    expect(followTab).toHaveBeenCalledWith(expect.objectContaining({ id: 12 }), { activate: false })
-    expect(chromeMock.update).not.toHaveBeenCalled()
-    expect(chromeMock.windowsUpdate).not.toHaveBeenCalled()
 
     await expect(dispatchToolCall(
       { id: 'close-tab', name: 'browser_close_tab', args: { tabId: 12 } },
       'auto', undefined, authorize, undefined, undefined, undefined, context,
     )).resolves.toMatchObject({ ok: true })
-    expect(chromeMock.get).toHaveBeenCalledTimes(6)
+    expect(chromeMock.get).toHaveBeenCalledTimes(4)
     expect(chromeMock.remove).toHaveBeenCalledWith(12)
-    expect(commitAction).toHaveBeenCalledTimes(3)
+    expect(commitAction).toHaveBeenCalledTimes(2)
   })
 
   it('skips sharing blocks and approval prompts only in unrestricted mode', async () => {

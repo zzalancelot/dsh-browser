@@ -214,6 +214,7 @@ cleanup_bootstrap() {
 
 bootstrap_remote_install() {
   local archive
+  local commit
   local source_dir
   local temp_base="${TMPDIR:-/tmp}"
 
@@ -243,7 +244,10 @@ bootstrap_remote_install() {
     "The download is incomplete; the existing installation was not changed."
 
   mkdir -p "$MANAGED_ROOT"
-  touch "$MANAGED_MARKER"
+  # GitHub archives record their commit in the tar global header.
+  commit="$(gzip -dc "$archive" 2>/dev/null | head -c 1024 | LC_ALL=C tr -c '[:print:]' '\n' \
+    | sed -n 's/^[0-9][0-9]* comment=\([0-9a-f]\{40\}\)$/\1/p' || true)"
+  printf '%s\n' "$commit" > "$MANAGED_MARKER"
   rsync -a --delete-after \
     --exclude 'node_modules/' \
     --exclude '.managed-by-install-sh' \
@@ -320,21 +324,8 @@ if [ -f "$ROOT/.managed-by-install-sh" ]; then
 else
   INSTALL_MODE="checkout"
 fi
-INSTALL_GIT_HEAD=""
-if command -v git >/dev/null 2>&1 && [ -d "$ROOT/.git" ]; then
-  INSTALL_GIT_HEAD="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
-fi
-if [ -z "$INSTALL_GIT_HEAD" ]; then
-  INSTALL_GIT_HEAD="$(curl --fail --location --silent --show-error \
-    -H 'Accept: application/vnd.github+json' \
-    -H 'User-Agent: dsh-browser-install' \
-    "https://api.github.com/repos/${REPOSITORY}/commits/${REMOTE_REF}" \
-    | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const j=JSON.parse(s);if(typeof j.sha==="string")process.stdout.write(j.sha)}catch{}})' \
-    || true)"
-fi
 node "$ROOT/scripts/write-install-info.mjs" \
-  "$DIST_DIR/install-info.json" "$INSTALL_MODE" "$ROOT" "$DSH_HOME_DIR" \
-  "$BROWSER_ID" "$BROWSER_PATH" "$REPOSITORY" "$REMOTE_REF" "$INSTALL_GIT_HEAD"
+  "$DIST_DIR/install-info.json" "$INSTALL_MODE" "$ROOT" "$DSH_HOME_DIR" "$BROWSER_ID" "$BROWSER_PATH" "$REPOSITORY" "$REMOTE_REF"
 if copy_to_clipboard "$DIST_DIR"; then
   CLIPBOARD_READY=1
 else

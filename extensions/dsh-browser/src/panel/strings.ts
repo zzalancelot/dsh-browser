@@ -51,9 +51,9 @@ export interface PanelCopy {
     lostTitle: string
     lostBody: string
     useCurrent: string
+    controlling: string
   }
   controlledPage: {
-    label: string
     signalsLabel: string
     signalsHint: string
     signalsPending: string
@@ -360,7 +360,6 @@ const EN: PanelCopy = {
       browser_navigate: 'Open page',
       browser_open_tab: 'Open new tab',
       browser_open_window: 'Open new window',
-      browser_screenshot: 'Capture screenshot',
       browser_automation_signals: 'Scan automation signals',
       browser_tabs: 'Manage tabs',
       browser_list_tabs: 'List open tabs',
@@ -371,6 +370,10 @@ const EN: PanelCopy = {
       browser_reload: 'Reload page',
       browser_get_text: 'Extract text',
       browser_wait: 'Wait for page',
+      browser_screenshot: 'Capture screenshot',
+      browser_clipboard: 'Use clipboard',
+      browser_upload: 'Upload file',
+      browser_feishu: 'Use Feishu',
       browser_devtools_elements: 'Inspect element',
       browser_devtools_set_element_style: 'Edit element CSS',
       browser_devtools_set_element_attribute: 'Edit element attribute',
@@ -400,9 +403,9 @@ const EN: PanelCopy = {
     lostTitle: 'The controlled tab was closed',
     lostBody: 'Browser actions are paused to avoid operating the wrong page.',
     useCurrent: 'Use current page',
+    controlling: 'Controlling',
   },
   controlledPage: {
-    label: 'Controlling',
     signalsLabel: 'Automation signals',
     signalsHint: 'Heuristic 1–5 reminder of client-visible automation signals. Not a verdict.',
     signalsPending: 'Scanning…',
@@ -473,7 +476,7 @@ const EN: PanelCopy = {
     askOnTabSwitch: 'Ask when switching tabs',
     askOnTabSwitchHelp: 'Ask whether the assistant should follow you to the new tab. When off, it always stays on its original page.',
     keepBrowserInBackground: 'Keep browser in background',
-    keepBrowserInBackgroundHelp: 'When the model activates a tab or opens a window, do not bring the browser to the front. Screenshots still need a focused window and will fail instead of stealing focus. On by default.',
+    keepBrowserInBackgroundHelp: 'The assistant opens and follows tabs and windows without bringing them to the front. Screenshots still need a visible, focused page. On by default.',
     screenshotEnhancement: 'Screenshot enhancement',
     screenshotEnhancementHelp: 'Allow browser_screenshot when text cannot describe the page. Off by default.',
     automationSignalsProbe: 'Automation signals probe',
@@ -711,7 +714,6 @@ const ZH: PanelCopy = {
       browser_navigate: '打开页面',
       browser_open_tab: '打开新标签页',
       browser_open_window: '打开新窗口',
-      browser_screenshot: '截取屏幕',
       browser_automation_signals: '扫描自动化信号',
       browser_tabs: '管理标签页',
       browser_list_tabs: '列出标签页',
@@ -722,6 +724,10 @@ const ZH: PanelCopy = {
       browser_reload: '刷新页面',
       browser_get_text: '提取文字',
       browser_wait: '等待页面',
+      browser_screenshot: '截取屏幕',
+      browser_clipboard: '使用剪贴板',
+      browser_upload: '上传文件',
+      browser_feishu: '操作飞书',
       browser_devtools_elements: '查看元素',
       browser_devtools_set_element_style: '修改元素 CSS',
       browser_devtools_set_element_attribute: '修改元素属性',
@@ -751,9 +757,9 @@ const ZH: PanelCopy = {
     lostTitle: '受控标签页已关闭',
     lostBody: '为避免操作错页，浏览器操作已暂停。',
     useCurrent: '使用当前页面',
+    controlling: '正在控制',
   },
   controlledPage: {
-    label: '正在控制',
     signalsLabel: '自动化信号',
     signalsHint: '客户端可见自动化信号的 1–5 启发式提示，不是结论。',
     signalsPending: '正在扫描…',
@@ -824,7 +830,7 @@ const ZH: PanelCopy = {
     askOnTabSwitch: '切换标签页时询问',
     askOnTabSwitchHelp: '切换到其他标签页时，询问助手是否跟随。关闭后助手始终留在原页面。',
     keepBrowserInBackground: '后台操作浏览器',
-    keepBrowserInBackgroundHelp: '模型激活标签页或打开窗口时，不把浏览器拉到前台。截图仍需要窗口聚焦，失败时也不会抢焦点。默认开启。',
+    keepBrowserInBackgroundHelp: '助手打开或跟随标签页和窗口时，不会把它们切到前台。截图仍需要页面可见且窗口处于焦点。默认开启。',
     screenshotEnhancement: '截图增强模式',
     screenshotEnhancementHelp: '当文本无法描述页面时允许 browser_screenshot。默认关闭。',
     automationSignalsProbe: '自动化信号探针',

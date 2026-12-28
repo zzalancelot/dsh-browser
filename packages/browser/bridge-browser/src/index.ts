@@ -18,6 +18,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import type { ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-attachment'
@@ -31,7 +32,6 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { BridgeServer } from './server.ts'
 import { BrowserGate } from './browser-gate.ts'
 import { createMcpHandler, MCP_PATH } from './mcp-route.ts'
-import { checkForUpdate } from './update-check.ts'
 import { browserPrompt, installBrowserProjection } from './browser-projection.ts'
 import { BrowserContextInjector } from './browser-context.ts'
 import { createBrowserToolCall, registerBrowserTools, type BrowserToolBridge } from './tools.ts'
@@ -57,6 +57,7 @@ import { withSessionDeferral } from './session-deferral.ts'
 import { withSessionWorkspace } from './session-workspace.ts'
 import { purgeSessionFiles, type SessionPurgeDeps } from './session-purge.ts'
 import { resolveToken, verifyToken } from './token.ts'
+import { BRIDGE_UPDATE_CHECK_PATH, checkForUpdate } from './update-check.ts'
 import {
   createRemoteHostApi,
   type HostConnectionLike,
@@ -398,37 +399,30 @@ async function mountBridge(
   } satisfies WebRoute), 'bridge-browser: /ext/mcp')
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
-    path: '/ext/bridge-update-check',
+    path: BRIDGE_UPDATE_CHECK_PATH,
     auth: 'anonymous',
     handler: (req, res) => {
-      const cors = {
-        'access-control-allow-origin': '*',
-        'access-control-allow-methods': 'GET, OPTIONS',
-        'access-control-allow-private-network': 'true',
-      }
-      if (req.method === 'OPTIONS') {
-        res.writeHead(204, cors)
+      if (req.method !== 'GET') {
+        res.writeHead(405)
         res.end()
         return
       }
-      if (!isLoopbackAddress(req.socket.remoteAddress)) {
-        res.writeHead(403, { 'content-type': 'application/json', ...cors })
-        res.end(JSON.stringify({ status: 'unavailable', reason: 'forbidden' }))
+      if (!isSameOriginLoopbackRequest(req)) {
+        res.writeHead(403)
+        res.end()
         return
       }
       void checkForUpdate().then((result) => {
-        res.writeHead(200, { 'content-type': 'application/json', ...cors })
+        if (res.writableEnded || res.destroyed) return
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
         res.end(JSON.stringify(result))
-      }, (error: unknown) => {
-        res.writeHead(500, { 'content-type': 'application/json', ...cors })
-        res.end(JSON.stringify({
-          status: 'unavailable',
-          reason: 'network',
-          message: error instanceof Error ? error.message : String(error),
-        }))
+      }, () => {
+        if (res.writableEnded || res.destroyed) return
+        res.writeHead(500)
+        res.end()
       })
     },
-  } satisfies WebRoute), 'bridge-browser: /ext/bridge-update-check route')
+  }), 'bridge-browser: /ext/bridge-update-check route')
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: BRIDGE_BROWSER_PAGES_PATH,
@@ -444,16 +438,15 @@ async function mountBridge(
         res.end(JSON.stringify({ connected: false, tabs: [] }))
         return
       }
-      const abort = new AbortController()
-      req.on('close', () => { abort.abort() })
-      void server.requestBrowserPages(abort.signal).then(
+      const signal = clientDisconnectSignal(res)
+      void server.requestBrowserPages(signal).then(
         (tabs) => {
-          if (res.writableEnded) return
+          if (res.writableEnded || signal.aborted) return
           res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
           res.end(JSON.stringify({ connected: true, tabs: Array.isArray(tabs) ? tabs : [] }))
         },
         () => {
-          if (res.writableEnded) return
+          if (res.writableEnded || signal.aborted) return
           res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
           res.end(JSON.stringify({ connected: server.hasConnection(), tabs: [] }))
         },
@@ -481,10 +474,9 @@ async function mountBridge(
         res.end(JSON.stringify({ ok: false, error: 'application/json is required' }))
         return
       }
-      const abort = new AbortController()
-      req.on('close', () => { abort.abort() })
+      const signal = clientDisconnectSignal(res)
       void readJsonBody(req).then(async (body) => {
-        if (res.writableEnded) return
+        if (res.writableEnded || signal.aborted) return
         const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
         const tabId = typeof body?.tabId === 'number' ? body.tabId : Number.NaN
         if (sessionId === '' || !Number.isSafeInteger(tabId) || tabId < 0) {
@@ -493,12 +485,12 @@ async function mountBridge(
           return
         }
         try {
-          await server.requestBrowserRead(sessionId, tabId, abort.signal)
-          if (res.writableEnded) return
+          await server.requestBrowserRead(sessionId, tabId, signal)
+          if (res.writableEnded || signal.aborted) return
           res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
           res.end(JSON.stringify({ ok: true }))
         } catch (error: unknown) {
-          if (res.writableEnded) return
+          if (res.writableEnded || signal.aborted) return
           res.writeHead(409, { 'content-type': 'application/json', 'cache-control': 'no-store' })
           res.end(JSON.stringify({
             ok: false,
@@ -506,7 +498,7 @@ async function mountBridge(
           }))
         }
       }, () => {
-        if (res.writableEnded) return
+        if (res.writableEnded || signal.aborted) return
         res.writeHead(400)
         res.end()
       })
@@ -568,6 +560,15 @@ function webServerOrigin(ctx: Context): string | undefined {
     // A bind address without a URL form has no origin to advertise.
     return undefined
   }
+}
+
+// IncomingMessage also closes on normal body completion, before the extension replies.
+function clientDisconnectSignal(res: ServerResponse): AbortSignal {
+  const controller = new AbortController()
+  res.once('close', () => {
+    if (!res.writableFinished) controller.abort()
+  })
+  return controller.signal
 }
 
 /** Reject non-loopback or cross-origin browser requests to local composer routes. */

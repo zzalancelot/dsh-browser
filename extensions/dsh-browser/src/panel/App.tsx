@@ -509,37 +509,33 @@ function tabLabel(tab: AffinityTab | null, unknownTab: string): string {
   }
 }
 
-function tabHostname(tab: AffinityTab | null): string | null {
+function tabHostname(tab: AffinityTab): string {
   try {
-    const hostname = new URL(tab?.url ?? '').hostname
-    return hostname === '' ? null : hostname
+    return new URL(tab.url).hostname
   } catch {
-    return null
+    return ''
   }
 }
 
-function showsControlledStrip(state: TabAffinityState | null): boolean {
-  if (state === null || state.controlled === null) return false
-  if (state.status === 'unbound' || state.status === 'following') return true
-  return false
+function ControlledPageStrip({ tab, copy }: { tab: AffinityTab; copy: PanelCopy }): React.JSX.Element {
+  const label = tabLabel(tab, copy.tabHandoff.unknownTab)
+  const host = tabHostname(tab)
+  return (
+    <div className="controlled-page" role="status" title={tab.url.trim() === '' ? label : tab.url}>
+      <span className="controlled-page-label">{copy.tabHandoff.controlling}</span>
+      <span className="controlled-page-title">{label}</span>
+      {host !== '' && host !== label && <span className="controlled-page-host">{host}</span>}
+    </div>
+  )
 }
 
-function ControlledPageStrip({
-  state,
+function AutomationSignalsStrip({
   copy,
-  probeEnabled,
   signals,
 }: {
-  state: TabAffinityState | null
   copy: PanelCopy
-  probeEnabled: boolean
   signals: AutomationSignalsSnapshot | null | undefined
-}): React.JSX.Element | null {
-  if (!showsControlledStrip(state) || state === null || state.controlled === null) return null
-  const label = tabLabel(state.controlled, copy.tabHandoff.unknownTab)
-  const host = tabHostname(state.controlled)
-  const detail = host !== null && host !== label ? host : null
-  const tooltip = state.controlled.url.trim() === '' ? label : state.controlled.url
+}): React.JSX.Element {
   const level = signals?.level
   const signalsValue = signals === undefined
     ? copy.controlledPage.signalsPending
@@ -547,32 +543,23 @@ function ControlledPageStrip({
       ? copy.controlledPage.signalsUnavailable
       : copy.controlledPage.signalsLevel(signals.level)
   return (
-    <div className="controlled-page-block">
-      <div className="controlled-page" role="status" title={tooltip}>
-        <span className="controlled-page-label">{copy.controlledPage.label}</span>
-        <span className="controlled-page-title">{label}</span>
-        {detail !== null && <span className="controlled-page-host">{detail}</span>}
+    <div
+      className="controlled-page-signals"
+      role="status"
+      title={copy.controlledPage.signalsHint}
+      aria-label={signalsValue}
+    >
+      <span className="controlled-page-signals-label">{copy.controlledPage.signalsLabel}</span>
+      <div className="controlled-page-signals-meter" data-level={level ?? 0}>
+        {([1, 2, 3, 4, 5] as const).map((n) => (
+          <span
+            key={n}
+            data-n={n}
+            className={`controlled-page-signals-seg${level !== undefined && n <= level ? ' is-on' : ''}`}
+          />
+        ))}
       </div>
-      {probeEnabled && (
-        <div
-          className="controlled-page-signals"
-          role="status"
-          title={copy.controlledPage.signalsHint}
-          aria-label={signalsValue}
-        >
-          <span className="controlled-page-signals-label">{copy.controlledPage.signalsLabel}</span>
-          <div className="controlled-page-signals-meter" data-level={level ?? 0}>
-            {([1, 2, 3, 4, 5] as const).map((n) => (
-              <span
-                key={n}
-                data-n={n}
-                className={`controlled-page-signals-seg${level !== undefined && n <= level ? ' is-on' : ''}`}
-              />
-            ))}
-          </div>
-          <span className="controlled-page-signals-value">{signalsValue}</span>
-        </div>
-      )}
+      <span className="controlled-page-signals-value">{signalsValue}</span>
     </div>
   )
 }
@@ -586,6 +573,9 @@ function TabAffinityBanner({
   copy: PanelCopy
   onDecision: (decision: TabAffinityDecision) => void
 }): React.JSX.Element | null {
+  if (state?.status === 'following' && state.controlled !== null) {
+    return <ControlledPageStrip tab={state.controlled} copy={copy} />
+  }
   if (state === null || state.status === 'unbound' || state.status === 'following') return null
   const controlled = tabLabel(state.controlled, copy.tabHandoff.closedTab)
   const active = tabLabel(state.active, copy.tabHandoff.unknownTab)
@@ -1132,7 +1122,7 @@ export function App(): React.JSX.Element {
   const controlledKey = tabAffinity?.controlled === null || tabAffinity?.controlled === undefined
     ? ''
     : `${tabAffinity.controlled.tabId}:${tabAffinity.controlled.url}`
-  const showControlled = showsControlledStrip(tabAffinity)
+  const showControlled = tabAffinity?.status === 'following' && tabAffinity.controlled !== null
   useEffect(() => {
     if (!probeEnabled || !showControlled || controlledKey === '') {
       setAutomationSignals(undefined)
@@ -3224,17 +3214,12 @@ export function App(): React.JSX.Element {
             aria-label={copy.app.openSettings} title={copy.app.settings}><SettingsIcon /></button>
         </div>
       </header>
-      <ControlledPageStrip
-        state={tabAffinity}
-        copy={copy}
-        probeEnabled={settings?.automationSignalsProbe === true}
-        signals={automationSignals}
-      />
       <TabAffinityBanner
         state={tabAffinity}
         copy={copy}
         onDecision={decideTabAffinity}
       />
+      {probeEnabled && showControlled && <AutomationSignalsStrip copy={copy} signals={automationSignals} />}
       {showSessionPicker && (
         <section className="session-picker" aria-label={copy.app.sessions}>
           <div className="session-picker-head">

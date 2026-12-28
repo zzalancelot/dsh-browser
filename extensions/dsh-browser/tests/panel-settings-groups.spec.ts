@@ -103,6 +103,15 @@ describe('settings groups', () => {
     const textSize = styles.match(/\.text-size-panel\s*\{([^}]*)\}/)?.[1]
     const seasonal = styles.match(/\.seasonal-theme-panel\s*\{([^}]*)\}/)?.[1]
 
+    const labelRule = styles.match(/(?:^|\n)\.settings label\s*\{([^}]*)\}/)?.[1]
+    const labelTitle = styles.match(/(?:^|\n)\.settings label > span\s*\{([^}]*)\}/)?.[1]
+    const labelHelp = styles.match(/(?:^|\n)\.settings label > small\s*\{([^}]*)\}/)?.[1]
+    expect(labelRule).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\);/)
+    for (const rule of [labelTitle, labelHelp]) {
+      expect(rule).toMatch(/overflow-wrap:\s*anywhere;/)
+      expect(rule).not.toMatch(/nowrap|text-align:\s*right/)
+    }
+
     expect(titleRule).toMatch(/(?:^|\n)\s*font-size:\s*calc\(16px \* var\(--ui-scale\)\);/)
     expect(detectionRule).toMatch(/(?:^|\n)\s*padding:\s*13px;/)
     expect(reconnectButton).toMatch(/(?:^|\n)\s*width:\s*100%;/)
@@ -117,5 +126,21 @@ describe('settings groups', () => {
     await act(async () => { connection.querySelector('summary')!.click() })
     expect(connection.open).toBe(true)
     expect(connection.querySelector('input')).not.toBeNull()
+  })
+
+  it('leaves keep browser in background on until the user disables and saves it', async () => {
+    await act(async () => { root.render(createElement(App)) })
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('.settings-trigger')!.click()
+    })
+    const toggle = [...document.querySelectorAll<HTMLLabelElement>('label.setting-toggle')]
+      .find((label) => label.querySelector('strong')?.textContent === copy.settings.keepBrowserInBackground)!
+      .querySelector<HTMLInputElement>('input')!
+    expect(toggle.checked).toBe(true)
+    await act(async () => { toggle.click() })
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('.settings-actions .primary')!.click()
+    })
+    expect(panelApi.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ keepBrowserInBackground: false }))
   })
 })

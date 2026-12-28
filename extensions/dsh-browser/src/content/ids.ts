@@ -37,7 +37,7 @@ export class ElementIds {
       if (!seen.has(el)) {
         this.elementById.delete(id)
         this.idByElement.delete(el)
-        if (el.hasAttribute(ID_ATTRIBUTE)) el.removeAttribute(ID_ATTRIBUTE)
+        el.removeAttribute(ID_ATTRIBUTE)
         removed += 1
       }
     }

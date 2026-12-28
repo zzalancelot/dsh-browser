@@ -215,7 +215,7 @@ else
   rm -rf "$MANAGED_ROOT"
   mkdir -p "$MANAGED_ROOT"
   git archive HEAD | tar -x -C "$MANAGED_ROOT"
-  touch "$MANAGED_ROOT/.managed-by-install-sh"
+  printf '%s\n' "$GIT_HEAD" > "$MANAGED_ROOT/.managed-by-install-sh"
   print_pair "已同步到 ${MANAGED_ROOT}" "Synced to ${MANAGED_ROOT}"
 fi
 
@@ -282,9 +282,7 @@ node -e '
     schemaVersion: 1,
     mode,
     sourceRoot,
-    gitHead,
-    repository,
-    ref,
+    ...(mode === "managed" ? { source: { repository, ref, commit: gitHead } } : {}),
     installedAt: new Date().toISOString(),
   }, null, 2)}\n`);
 ' "$DIST_DIR/install-info.json" "$INSTALL_MODE" "$ROOT" "$GIT_HEAD" "$INSTALL_REPOSITORY" "$INSTALL_REF"

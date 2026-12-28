@@ -933,6 +933,22 @@ function typeIntoContentEditable(el: HTMLElement, text: string, replace: boolean
   host.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }))
 }
 
+/**
+ * Refuse to type into a file input, which only accepts files.
+ * @param el - the typing target.
+ * @param args - the arguments that addressed the target.
+ */
+export function rejectFileInput(el: Element, args: Record<string, unknown>): void {
+  if (el instanceof HTMLInputElement && el.type === 'file') {
+    const focusedOnly = args.index === undefined && args.ref === undefined && args.selector === undefined
+    const label = focusedOnly ? 'the focused element' : targetLabel(args, el)
+    throw new ActionError(
+      'action-failed',
+      `Element ${label} is a file input and does not accept typed text. Use browser_upload to attach files.`,
+    )
+  }
+}
+
 async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
   // Input payload lives in `text`; addressing uses index|selector only.
   const addressing = { ...args }
@@ -971,9 +987,7 @@ async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Pr
   } else if (isEditable(el)) {
     typeIntoContentEditable(el, text, replace, true)
   } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-    if (el instanceof HTMLInputElement && el.type === 'file') {
-      throw new ActionError('action-failed', `Element ${label} is a file input and does not accept typed text.`)
-    }
+    rejectFileInput(el, args)
     ;(el as HTMLElement).focus()
     if (replace) setNativeValue(el, '')
     if (args.slowly === true || args.mode === 'keystrokes') {
@@ -992,8 +1006,8 @@ async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Pr
   if (args.submit === true && el instanceof HTMLElement) {
     // Page-world Enter carries keyCode 13. Isolated-world expandos are invisible
     // to page handlers, so React and classic TodoMVC would ignore the key.
-    await dispatchPageVisibleKey(el, 'Enter')
-    if (el instanceof HTMLInputElement && el.form !== null && !documentHasOpenOverlay()) {
+    const accepted = await dispatchPageVisibleKey(el, 'Enter')
+    if (accepted && el instanceof HTMLInputElement && el.form !== null && !documentHasOpenOverlay()) {
       el.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
     }
   }
@@ -1091,20 +1105,22 @@ async function pressAction(args: Record<string, unknown>, ctx: ActionContext): P
   const target = document.activeElement instanceof HTMLElement ? document.activeElement : document.body
   const keydown = action !== 'up'
   const keyup = action !== 'down'
-  for (let i = 0; i < repeat; i += 1) {
-    const accepted = await dispatchPageVisibleKey(target, key, { modifiers, keydown, keyup })
-    // Never synthesize form submit while a picker/dropdown is open — Enter is often
-    // used to confirm a cell, and a synthetic submit can submit a job/checkout form.
-    if (
-      accepted
-      && keydown
-      && (key === 'Enter' || key.toLowerCase() === 'return')
-      && target instanceof HTMLInputElement
-      && target.form !== null
-      && !documentHasOpenOverlay()
-    ) {
-      target.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
-    }
+  let accepted = false
+  for (let count = 0; count < repeat; count += 1) {
+    if (await dispatchPageVisibleKey(target, key, { modifiers, keydown, keyup })) accepted = true
+  }
+  // A page that cancels Enter has handled it; do not submit the form behind its back.
+  // Never synthesize form submit while a picker/dropdown is open — Enter is often
+  // used to confirm a cell, and a synthetic submit can submit a job/checkout form.
+  if (
+    accepted
+    && keydown
+    && (key === 'Enter' || key.toLowerCase() === 'return')
+    && target instanceof HTMLInputElement
+    && target.form !== null
+    && !documentHasOpenOverlay()
+  ) {
+    target.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
   }
   const chord = modifiers.length === 0 ? key : `${modifiers.join('+')}+${key}`
   await waitForPageSettled(ACTION_SETTLE)

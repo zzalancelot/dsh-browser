@@ -55,10 +55,10 @@ The paired Playwright / extension duration ratio was **1.24** (95% CI **1.16–1
 | Capture viewport | `browser_screenshot` | Captures the controlled tab's visible viewport as PNG or JPEG without masking; requires approval unless unrestricted control is enabled |
 | Click | `browser_click` | Click by ref, number, selector, or visible `text`; `clicks` accepts 1–3 (`clicks: 2` double-clicks); supports mouse buttons and modifiers. Nested heuristics expose `depth`; open picker panels expose `[overlay]` options |
 | Text | `browser_type` | React/Vue-compatible input at a target or the focused element; `replace` clears the field first, `submit` presses Enter, `mode: "insert"` inserts at the caret, and `mode: "keystrokes"` sends per-character key events when developer tools are enabled. Hidden date/select inputs are listed with masked values; writing them does not update controlled pickers |
-| Press keys | `browser_press` | Single keys or chords (`modifiers`); an optional target is focused first. `action: down/up` holds a key across calls and `repeat` repeats it |
+| Press keys | `browser_press` | Single keys or chords (`modifiers`); an optional target is focused first. `action: down/up` holds a key across calls and `repeat` repeats it. Synthetic Enter submits the input's form only when the page does not cancel the key |
 | Scroll | `browser_scroll` | Scroll the page or selected iframe up, down, to the top, or to the bottom |
 | Clipboard | `browser_clipboard` | `write` puts text/HTML on the system clipboard; `paste` delivers it as a paste event, or as a real platform shortcut with `method: "system"` when developer tools are enabled |
-| Files | `browser_upload` | Attach local files by absolute path to an `input[type=file]` (Chrome and Edge, with developer tools enabled) |
+| Files | `browser_upload` | Attach local files by absolute path to an `input[type=file]` (Chrome and Edge, with developer tools enabled). `browser_type` rejects file inputs and points here |
 | Navigate | `browser_navigate` | Navigation inside the controlled tab. `action` is `goto` (default, requires an HTTP(S) `url`), `back`, `forward`, or `reload` |
 | Manage tabs | `browser_tabs` | `action=list` returns accessible tabs with stable IDs, titles, URLs, window/index metadata, and active/controlled state. `open` opens an HTTP(S) `url` in a new tab and controls it. `follow` and `close` take a listed `tabId`. `activate` defaults to true for `open` and false for `follow` |
 | New window | `browser_open_window` | Open an HTTP(S) URL in a new browser window and follow it. `focused: false` opens without stealing focus, and **Keep browser in background** (on by default) also prevents focusing |
@@ -87,6 +87,8 @@ Requirements: Node.js `^24.22.3 || >=26.13.1`, Corepack/pnpm, and Chrome/Edge 12
 ### Install or update
 
 Run the [quick install command](#quick-install) to install or update. The installer opens `edge://extensions` or `chrome://extensions` in your selected browser; load `~/.dsh/browser-extension` as an unpacked extension the first time, or click **Reload** after an update. Restart dsh if it is already running.
+
+To see whether a newer version is available, open the **Browser Bridge** plugin in the dsh plugin manager and click **Check for updates**. The quick installer records the commit it downloaded, and this check compares that commit with the `main` branch on GitHub.
 
 The installer detects Chrome, Edge, and Chromium on Windows, macOS, and Linux. When several are installed, it asks you to choose and remembers that browser for updates. Noninteractive installations must set `DSH_BROWSER=edge`, `chrome`, or `chromium` when several browsers are available. To select Edge explicitly:
 
@@ -148,7 +150,7 @@ From a source checkout, run `pnpm start` in the repository root. The public runt
 npx @deepseek-ai/dsh@0.4.0-rc.1 web
 ```
 
-Local Chrome and Edge use requires no configuration; Firefox requires the local bridge token described above. Open a page, click the DeepSeek whale icon, and wait for **Connected**. Existing HTTP(S) tabs are instrumented on the first action. On browser-protected pages and extension stores, the model can read tab metadata and use browser-level HTTP(S) navigation, back, forward, and reload, but it cannot inspect or operate the protected page DOM.
+Local Chrome and Edge use requires no configuration; Firefox requires the local bridge token described above. Open a page, click the DeepSeek whale icon, and wait for **Connected**. Existing HTTP(S) tabs are instrumented on the first action. On browser-protected pages and extension stores, the model can read tab metadata and use browser-level HTTP(S) navigation, back, forward, and reload, but it cannot inspect or operate the protected page DOM. Use **Text size** in the extension settings to scale the side panel text; settings fields keep their help text below the title at every size.
 
 On Windows, the installer also registers a native messaging host. Right-click the extension's toolbar icon and choose **Start dsh service** or **Stop dsh service** to control the local service. See [Native service controls](native-host/README.md).
 
@@ -212,6 +214,6 @@ The project website is a dependency-free static site in `site/` (English at `/`,
 
 - Page text read by the assistant and attachments you send are passed to the selected model.
 - Page content sharing offers **Share automatically** (default), **Ask every time**, and **Off**.
-- Text snapshots mask password and payment-card values. Screenshots capture visible pixels without masking.
+- Text snapshots mask passwords, payment-card values, one-time codes, tokens, and API keys. Screenshots capture visible pixels without masking.
 - Page operations require approval by default. You can trust individual sites or enable **Allow unrestricted browser control**. Developer tools require separate authorization.
-- When you switch tabs, the assistant asks which page to continue working on. Turning off **Ask when switching tabs** keeps it on its original page.
+- When you switch tabs, the assistant asks which page to continue working on. Turning off **Ask when switching tabs** keeps it on its original page. While the controlled page is the visible tab, a **Controlling** strip in the side panel shows its title and host.

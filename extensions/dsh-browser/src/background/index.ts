@@ -1595,15 +1595,11 @@ function commitTabAffinityRebind(
   broadcastTabAffinity()
 }
 
-async function followModelSelectedTab(
-  tab: chrome.tabs.Tab,
-  sessionId?: string,
-  options: { activate?: boolean } = {},
-): Promise<void> {
+async function followModelSelectedTab(tab: chrome.tabs.Tab, sessionId?: string): Promise<void> {
   const summary = summarizeTab(tab)
   if (summary === null) throw new Error('the selected tab has no usable identifier')
   await pageSessionContexts.ready
-  commitTabAffinityRebind(summary, sessionId, options.activate === true ? 'active' : 'background')
+  commitTabAffinityRebind(summary, sessionId, 'background')
 }
 
 function contentPolicyFromSettings(): ContentPolicyWire {
@@ -1687,6 +1683,7 @@ function routeToolCall(call: ToolCall): void {
     ? undefined
     : { maxItems: caps.maxInteractiveItems, maxChars: caps.snapshotMaxChars }
   const sharePageContent = unrestrictedAccess ? 'auto' : pageSharingEnabled ? settings.sharePageContent : 'off'
+  const keepBrowserInBackground = settings.keepBrowserInBackground
   const managementDispatch = async (): Promise<ToolAnswer> => {
     await affinityReady
     const affinity = tabAffinity.snapshot()
@@ -1713,9 +1710,9 @@ function routeToolCall(call: ToolCall): void {
         screenshotEnhancement: settings.screenshotEnhancement,
         automationSignalsProbe: settings.automationSignalsProbe,
         allowFeishuTools: settings.allowFeishuTools,
-        keepBrowserInBackground: settings.keepBrowserInBackground,
+        keepBrowserInBackground,
         contentPolicy: contentPolicyFromSettings(),
-        followTab: (tab, options) => followModelSelectedTab(tab, call.sessionId, options),
+        followTab: (tab) => followModelSelectedTab(tab, call.sessionId),
         input: inputRuntime,
         commitAction,
         rollbackActionCommit,
@@ -1724,8 +1721,6 @@ function routeToolCall(call: ToolCall): void {
   }
   const openCommitted = (name: string, ok: boolean): boolean =>
     ok && (name === 'browser_open_tab' || name === 'browser_open_window')
-  const openTabActive = call.args.active !== false && !settings.keepBrowserInBackground
-  const openWindowFocused = call.args.focused !== false && !settings.keepBrowserInBackground
   const disabled = (needsDebugger && !devToolsAllowed()) || (isPageRead(call.name) && !pageSharingAllowed())
   void (disabled
     ? Promise.resolve<ToolAnswer>({ ok: false, error: { code: 'action-failed', message: 'Capability disabled.' } })
@@ -1743,10 +1738,10 @@ function routeToolCall(call: ToolCall): void {
           budget,
           (prompt) => authorizeToolCall(prompt, controller.signal, target.windowId, call.sessionId, unrestrictedAccess),
           controller.signal,
-          (tab) => bindOpenedTab(tab, call.sessionId, { active: openTabActive }),
+          (tab) => bindOpenedTab(tab, call.sessionId, { active: call.args.active !== false && !keepBrowserInBackground }),
           (tabId) => tabAffinity.allowsTarget(tabId, call.sessionId),
           commitAction,
-          settings.keepBrowserInBackground,
+          keepBrowserInBackground,
         ))
     : call.name === 'browser_open_window'
     ? resolveOpenTabWindow(call.sessionId).then((target) => 'ok' in target
@@ -1757,10 +1752,10 @@ function routeToolCall(call: ToolCall): void {
           budget,
           (prompt) => authorizeToolCall(prompt, controller.signal, target.windowId, call.sessionId, unrestrictedAccess),
           controller.signal,
-          (tab) => bindOpenedTab(tab, call.sessionId, { active: openWindowFocused }),
+          (tab) => bindOpenedTab(tab, call.sessionId, { active: call.args.focused !== false && !keepBrowserInBackground }),
           (tabId) => tabAffinity.allowsTarget(tabId, call.sessionId),
           commitAction,
-          settings.keepBrowserInBackground,
+          keepBrowserInBackground,
         ))
     : resolveToolTab(call.sessionId).then((target) => 'ok' in target
       ? target
@@ -1777,7 +1772,7 @@ function routeToolCall(call: ToolCall): void {
             screenshotEnhancement: settings.screenshotEnhancement,
             automationSignalsProbe: settings.automationSignalsProbe,
             allowFeishuTools: settings.allowFeishuTools,
-            keepBrowserInBackground: settings.keepBrowserInBackground,
+            keepBrowserInBackground,
             contentPolicy: contentPolicyFromSettings(),
             input: inputRuntime,
             commitAction,
@@ -1787,8 +1782,8 @@ function routeToolCall(call: ToolCall): void {
   ).then(
     async (answer) => {
       if (activeToolCalls.get(call.id) !== activeCall) return
-      // A committed browser_open_tab already rebound affinity; prefer that
-      // factual success over a generic cancel that would leave the model wrong.
+      // A committed open already rebound affinity; prefer that factual success
+      // over a generic cancel that would leave the model wrong.
       if (controller.signal.aborted && !openCommitted(call.name, answer.ok)) {
         if (activeToolCalls.get(call.id) === activeCall) {
           bridge?.send({
