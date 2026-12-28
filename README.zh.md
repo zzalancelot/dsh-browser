@@ -51,16 +51,17 @@ Playwright / 扩展的配对耗时比为 **1.24**（95% CI **1.16–1.34**）：
 
 | 能力 | 工具 | 说明 |
 |---|---|---|
-| 读取页面 | `browser_snapshot` | 结构化文本快照：标题/URL/正文/带 ref 的编号交互清单和表单值（敏感值掩码）；`delta: true` 只返回变化，`region` 用 CSS 选择器限定正文范围，`frame` 单读一个 iframe，`query` 按文本/选择器/角色定位任意元素并给出 ref 和选择器 |
+| 读取页面 | `browser_snapshot` | 结构化文本快照：标题/URL/正文/带 ref 的编号交互清单（含启发式可点击项与浮层选项）和表单值（敏感值掩码）；`delta: true` 只返回变化，`region` 用 CSS 选择器同时限定正文与清单，`frame` 单读一个 iframe，`query` 按文本/选择器/角色定位任意元素并给出 ref 和选择器 |
 | 截取可视区域 | `browser_screenshot` | 以 PNG 或 JPEG 截取受控标签页的可视区域，不遮盖字段；除非启用了完全控制，否则需要审批 |
-| 点击 | `browser_click` | 按 ref、编号或选择器点击；`clicks` 可取 1–3（`clicks: 2` 为双击）；支持鼠标按键和修饰键 |
-| 文本 | `browser_type` | 向目标或当前焦点输入文本（React/Vue 受控组件兼容）；`replace` 清空重填，`submit` 随后按下 Enter，`mode: "insert"` 在光标处插入，开启开发者工具后可用 `mode: "keystrokes"` 逐键输入 |
+| 点击 | `browser_click` | 按 ref、编号、选择器或可见文本 `text` 点击；`clicks` 可取 1–3（`clicks: 2` 为双击）；支持鼠标按键和修饰键。嵌套启发式带 `depth`；打开的日期面板会露出 `[overlay]` 选项 |
+| 文本 | `browser_type` | 向目标或当前焦点输入文本（React/Vue 受控组件兼容）；`replace` 清空重填，`submit` 随后按下 Enter，`mode: "insert"` 在光标处插入，开启开发者工具后可用 `mode: "keystrokes"` 逐键输入。隐藏的日期/下拉真实 input 会列出且值被掩码；写入它们不会驱动受控选择器 |
 | 按键 | `browser_press` | 单键或组合键（`modifiers`），可选目标会先聚焦；`action: down/up` 跨调用按住，`repeat` 重复 |
 | 滚动 | `browser_scroll` | 向上、向下滚动页面或指定 iframe，或滚动到顶部、底部 |
 | 剪贴板 | `browser_clipboard` | `write` 写入系统剪贴板（文本/HTML）；`paste` 以粘贴事件粘贴到页面，开启开发者工具后可用 `method: "system"` 发送真实快捷键 |
 | 文件 | `browser_upload` | 按绝对路径把本机文件附加到 `input[type=file]`（Chrome、Edge，需开启开发者工具） |
 | 页面导航 | `browser_navigate` | 受控标签页内导航。`action` 可选 `goto`（默认，需要 HTTP(S) `url`）、`back`、`forward`、`reload` |
 | 管理标签页 | `browser_tabs` | `action=list` 列出可访问标签页的稳定 ID、标题、URL、窗口/顺序以及活动/受控状态。`open` 用 HTTP(S) `url` 新建并控制标签页。`follow` 和 `close` 需传入列表中的 `tabId`。`activate` 在新建时默认开启，跟随时默认关闭 |
+| 新窗口 | `browser_open_window` | 在新浏览器窗口打开 HTTP(S) 地址并跟随。`focused: false` 时不抢焦点；默认开启的**后台操作浏览器**同样不会抢焦点 |
 | 读取区域 | `browser_get_text` | 懒加载内容 / 局部文本，可用 `selector` 或 `frame` 限定范围 |
 | 等待稳定 | `browser_wait` | 页面加载与渲染稳定检测，可用 `ms` 追加等待时间 |
 | 飞书文档 | `browser_feishu` | 需开启**允许飞书工具**。按 Markdown 读写文档，并编辑表格 |
@@ -70,6 +71,14 @@ Playwright / 扩展的配对耗时比为 **1.24**（95% CI **1.16–1.34**）：
 | 继续生成 | 侧栏 | 宿主允许时，继续生成被中断的回复 |
 
 点击、文本输入和滚动操作在指定文档中执行，支持跨域 iframe。开启开发者工具后，Chrome 和 Edge 通过调试器执行原生键盘事件、光标位置插入、系统粘贴和文件上传；`browser_type` 和 `browser_press` 的 `trusted` 参数可强制使用原生或合成输入。自动共享页面内容时，快照之后的页面操作还可以附带返回它们引起的变化。截图要求受控标签页处于活动状态且窗口聚焦，可以使用 `browser_tabs { action: "follow", tabId, activate: true }` 将页面切到前台。
+
+### 已知限制
+
+- Closed Shadow DOM 对内容脚本不可读。
+- 嵌套启发式控件带 `depth`；浅层点击无效时，应改点同链路上更高 depth 的项。
+- 打开的日期面板会露出 `[overlay]` 选项；年份/月份请用可见文本如 `2024` / `01`。
+- 视觉隐藏的 input 会列出且值始终掩码；用 `browser_type` 写入它们不会打开面板，也不会更新 React/Vue 组件状态，应点击面板单元格。
+- 浮层打开时，Enter 不会合成 form submit。
 
 ## 详细安装与使用
 
@@ -152,6 +161,13 @@ Chrome 和 Edge 本机使用无需配置；Firefox 需要填写上述本地桥 t
 - 打开**设置 → 自动检测**，选择需要连接的 DSH 实例。
 - 使用 Firefox 时，在设置中填写 `~/.dsh/ext-bridge-token` 中的 token。
 - 连接远程 DSH 时，通过 SSH 将远程回环桥接端口转发到本机相同端口，然后在设置中填写本地转发地址和桥接 token。例如，将远程 `43189` 端口转发到本机 `43189`，使用 `ws://127.0.0.1:43189/ext/bridge`。
+
+**远程 `--host 0.0.0.0` / 局域网部署**
+
+1. 主机用可被访问的绑定启动 dsh（例如 `dsh web --host 0.0.0.0`）。经该主机访问 `/ext/bridge-config` 时，返回的 `wsUrl` 保留桥接端口，主机名取自请求的 `Host`（以及存在时的 `X-Forwarded-*`），局域网客户端不会被要求去连自己机器上的 `127.0.0.1`。
+2. 客户端打开侧栏设置，把桥地址写成 `ws://<主机IP>:43189/ext/bridge`（或实际信标端口），并粘贴主机上 `~/.dsh/ext-bridge-token` 的桥接 token。扩展默认 CSP 已允许任意 `ws`/`http(s)` 主机，无需为局域网 IP 重新打包。
+
+不要把 `dsh web --host 0.0.0.0` 暴露在不信任的网络上。可选：构建时仍可用 `EXT_CONNECT_SRC` 追加额外 origin，以便收紧或定制 CSP。
 
 ## 开发
 

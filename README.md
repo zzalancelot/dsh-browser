@@ -51,16 +51,17 @@ The paired Playwright / extension duration ratio was **1.24** (95% CI **1.16–1
 
 | Capability | Tool | Notes |
 |---|---|---|
-| Read page | `browser_snapshot` | Structured text snapshot: title, URL, main text, and numbered controls with refs and masked form values; `delta: true` returns only changes, `region` scopes the main text by CSS selector, `frame` reads one iframe, and `query` locates any element by text/selector/role and returns its ref and selector |
+| Read page | `browser_snapshot` | Structured text snapshot: title, URL, main text, and numbered controls with refs (including heuristic clickables and overlay options) and masked form values; `delta: true` returns only changes, `region` scopes the main text and inventory by CSS selector, `frame` reads one iframe, and `query` locates any element by text/selector/role and returns its ref and selector |
 | Capture viewport | `browser_screenshot` | Captures the controlled tab's visible viewport as PNG or JPEG without masking; requires approval unless unrestricted control is enabled |
-| Click | `browser_click` | Click by ref, number, or selector; `clicks` accepts 1–3 (`clicks: 2` double-clicks); supports mouse buttons and modifiers |
-| Text | `browser_type` | React/Vue-compatible input at a target or the focused element; `replace` clears the field first, `submit` presses Enter, `mode: "insert"` inserts at the caret, and `mode: "keystrokes"` sends per-character key events when developer tools are enabled |
+| Click | `browser_click` | Click by ref, number, selector, or visible `text`; `clicks` accepts 1–3 (`clicks: 2` double-clicks); supports mouse buttons and modifiers. Nested heuristics expose `depth`; open picker panels expose `[overlay]` options |
+| Text | `browser_type` | React/Vue-compatible input at a target or the focused element; `replace` clears the field first, `submit` presses Enter, `mode: "insert"` inserts at the caret, and `mode: "keystrokes"` sends per-character key events when developer tools are enabled. Hidden date/select inputs are listed with masked values; writing them does not update controlled pickers |
 | Press keys | `browser_press` | Single keys or chords (`modifiers`); an optional target is focused first. `action: down/up` holds a key across calls and `repeat` repeats it |
 | Scroll | `browser_scroll` | Scroll the page or selected iframe up, down, to the top, or to the bottom |
 | Clipboard | `browser_clipboard` | `write` puts text/HTML on the system clipboard; `paste` delivers it as a paste event, or as a real platform shortcut with `method: "system"` when developer tools are enabled |
 | Files | `browser_upload` | Attach local files by absolute path to an `input[type=file]` (Chrome and Edge, with developer tools enabled) |
 | Navigate | `browser_navigate` | Navigation inside the controlled tab. `action` is `goto` (default, requires an HTTP(S) `url`), `back`, `forward`, or `reload` |
 | Manage tabs | `browser_tabs` | `action=list` returns accessible tabs with stable IDs, titles, URLs, window/index metadata, and active/controlled state. `open` opens an HTTP(S) `url` in a new tab and controls it. `follow` and `close` take a listed `tabId`. `activate` defaults to true for `open` and false for `follow` |
+| New window | `browser_open_window` | Open an HTTP(S) URL in a new browser window and follow it. `focused: false` opens without stealing focus, and **Keep browser in background** (on by default) also prevents focusing |
 | Read region | `browser_get_text` | Lazy-loaded or partial page text, optionally scoped by `selector` or `frame` |
 | Wait for stability | `browser_wait` | Page-load and render-settle detection, with an optional extra delay in `ms` |
 | Feishu documents | `browser_feishu` | Opt-in through **Allow Feishu tools**. Reads and writes document Markdown and edits tables |
@@ -70,6 +71,14 @@ The paired Playwright / extension duration ratio was **1.24** (95% CI **1.16–1
 | Continue generating | side panel | Continue an interrupted response when the host offers it |
 
 Clicks, text entry, and scrolling run in the selected document, including cross-origin iframes. When developer tools are enabled, Chrome and Edge use their debugger for native keyboard events, caret insertion, system paste, and file uploads; `trusted` on `browser_type` and `browser_press` forces native or synthetic input. With automatic page sharing, page actions taken after a snapshot can also return the changes they caused. Screenshots require an active tab in a focused window; `browser_tabs { action: "follow", tabId, activate: true }` brings the controlled page to the front.
+
+### Known limits
+
+- Closed Shadow DOM is not readable from the content script.
+- Nested heuristic controls expose `depth`; when a shallow click does nothing, retry a higher-depth sibling on the same chain.
+- Open picker panels expose `[overlay]` options; prefer visible text such as `2024` / `01` for year or month cells.
+- Visually hidden inputs are listed with masked values so agents can address them; assigning them with `browser_type` will not open panels or update React/Vue picker state — click overlay cells instead.
+- Enter does not synthesize form submit while a floating picker or dropdown is open.
 
 ## Detailed installation and usage
 
@@ -152,6 +161,13 @@ On Windows, the installer also registers a native messaging host. Right-click th
 - Open **Settings → Detect** and select your DSH instance.
 - In Firefox, enter the token from `~/.dsh/ext-bridge-token` in Settings.
 - For a remote DSH instance, forward its loopback bridge port over SSH to the same local port, then enter the local forwarded address and bridge token in Settings. For example, forward remote port `43189` to local port `43189` and use `ws://127.0.0.1:43189/ext/bridge`.
+
+**Remote `--host 0.0.0.0` / LAN deployments**
+
+1. On the host, run dsh with a reachable bind (for example `dsh web --host 0.0.0.0`). When `/ext/bridge-config` is reached through that host, it keeps the bridge port and takes the hostname from the request `Host` (and `X-Forwarded-*` when present), so a LAN client is not told to dial `127.0.0.1` on its own machine.
+2. On the client, open the side-panel settings, set the bridge address to `ws://<host-ip>:43189/ext/bridge` (or the advertised beacon port), and paste the bridge token from `~/.dsh/ext-bridge-token` on the host. The extension `connect-src` CSP already allows any `ws`/`http(s)` host, so no rebuild is required.
+
+Do not expose `dsh web --host 0.0.0.0` on untrusted networks. Optional: `EXT_CONNECT_SRC` can still append extra origins at build time if you need a tighter or custom CSP.
 
 ## Development
 

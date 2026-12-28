@@ -242,7 +242,7 @@ export function buildSnapshot(ids: ElementIds, options: SnapshotOptions, last: S
     : collectHiddenForms(regionRoot, new Set(elements))
   // A renumbering is only meaningful relative to a previous snapshot: the
   // first snapshot on a fresh document always adds everything.
-  const reindexed = last !== null && added + removed > elements.length * 0.5
+  const reindexed = last !== null && added + removed > (fullCollected.length + fullHiddenForms.length) * 0.5
 
   // Measure viewport and dialog membership once. Calling getBoundingClientRect
   // from a sort comparator forces repeated layout reads on large pages.
@@ -252,11 +252,17 @@ export function buildSnapshot(ids: ElementIds, options: SnapshotOptions, last: S
     inViewport: isInViewport(element),
     inDialog: openDialogOf(element, isOpenDialog) !== null,
   }))
+  const sourceOf = (element: Element): InteractiveSource => sourceByElement.get(element)?.source ?? 'selector'
+  const depthOf = (element: Element): number => sourceByElement.get(element)?.depth ?? 0
   const ordered = [...elementViews].sort((a, b) =>
     Number(b.inDialog) - Number(a.inDialog)
+    // Open picker/dropdown cells outrank page chrome.
+    || Number(sourceOf(b.element) === 'overlay') - Number(sourceOf(a.element) === 'overlay')
     || Number(b.inViewport) - Number(a.inViewport)
-    || Number(sourceByElement.get(b.element)?.source === 'overlay') - Number(sourceByElement.get(a.element)?.source === 'overlay')
-    || Number(sourceByElement.get(a.element)?.source === 'heuristic') - Number(sourceByElement.get(b.element)?.source === 'heuristic'))
+    // Prefer selector hits over heuristics when both are equally visible.
+    || Number(sourceOf(a.element) === 'heuristic') - Number(sourceOf(b.element) === 'heuristic')
+    // Deeper heuristic triggers beat shallow wrappers when budgets are tight.
+    || depthOf(b.element) - depthOf(a.element))
   const names = new Map<Element, string>()
   const nameOf = (element: Element): string => {
     let name = names.get(element)

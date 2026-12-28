@@ -116,6 +116,15 @@ describe('registerBrowserTools', () => {
       exec.signal,
       1_000,
     )
+    await run('browser_open_window', { url: 'https://example.com/win' })
+    expect(requestTool).toHaveBeenLastCalledWith('browser_open_window', { url: 'https://example.com/win' }, exec.signal, 1_000)
+    await run('browser_open_window', { url: 'https://example.com/win-bg', focused: false })
+    expect(requestTool).toHaveBeenLastCalledWith(
+      'browser_open_window',
+      { url: 'https://example.com/win-bg', focused: false },
+      exec.signal,
+      1_000,
+    )
 
     await run('browser_tabs', { action: 'list' })
     expect(requestTool).toHaveBeenLastCalledWith('browser_list_tabs', {}, exec.signal, 1_000)
@@ -175,6 +184,7 @@ describe('registerBrowserTools', () => {
     // 元素编号和 selector 互斥，由扩展验证实际目标。
     expect(click.properties.index).toBeDefined()
     expect(click.properties.selector).toBeDefined()
+    expect(click.properties.text).toBeDefined()
     expect(click.properties.clicks).toBeDefined()
     expect(click.properties.action).toBeUndefined()
     expect(click.required ?? []).not.toContain('index')
@@ -246,7 +256,7 @@ describe('registerBrowserTools', () => {
       const params = byName.get(name)!.parameters as { properties: { frame?: { type?: unknown } } }
       expect(params.properties.frame?.type).toBe('number')
     }
-    for (const name of ['browser_navigate', 'browser_tabs']) {
+    for (const name of ['browser_navigate', 'browser_tabs', 'browser_open_window']) {
       const params = byName.get(name)!.parameters as { properties: { frame?: unknown } }
       expect(params.properties.frame).toBeUndefined()
     }

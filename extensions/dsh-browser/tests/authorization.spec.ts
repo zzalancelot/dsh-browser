@@ -79,6 +79,32 @@ describe('approvalPromptForCall', () => {
     })
   })
 
+  it('approves opening a new window against only the destination origin', () => {
+    const prompt = approvalPromptForCall(call('browser_open_window', {
+      url: 'https://docs.example/guide?token=secret#section',
+    }), 'auto', FRAMES, 'zh')
+
+    expect(prompt).toMatchObject({
+      origins: ['https://docs.example'],
+      canTrust: true,
+      summary: '在新窗口打开 https://docs.example/guide',
+    })
+    expect(prompt?.summary).not.toContain('secret')
+  })
+
+  it('labels background window opens in the approval summary', () => {
+    const prompt = approvalPromptForCall(call('browser_open_window', {
+      url: 'https://docs.example/guide',
+      focused: false,
+    }), 'auto', FRAMES, 'zh')
+
+    expect(prompt).toMatchObject({
+      origins: ['https://docs.example'],
+      canTrust: true,
+      summary: '在后台新窗口打开 https://docs.example/guide',
+    })
+  })
+
   it('does not offer trust for invalid navigation and keeps key summaries on one bounded line', () => {
     expect(approvalPromptForCall(call('browser_navigate', { url: 'javascript:alert(1)' }), 'auto', FRAMES, 'zh'))
       .toMatchObject({ canTrust: false })
@@ -136,6 +162,16 @@ describe('approvalPromptForCall', () => {
       text: 'secret',
     }), 'auto', FRAMES, 'en')?.summary).toBe(
       'Enter 6 characters in element [3] (the text is not shown in this dialog)',
+    )
+    expect(approvalPromptForCall(call('browser_click', {
+      selector: '#work-list .add-btn',
+    }), 'auto', FRAMES, 'en')?.summary).toBe(
+      'Click selected element (#work-list .add-btn)',
+    )
+    expect(approvalPromptForCall(call('browser_click', {
+      text: '添加',
+    }), 'auto', FRAMES, 'en')?.summary).toBe(
+      'Click element with text “添加”',
     )
     expect(approvalPromptForCall(call('browser_snapshot'), 'ask', FRAMES, 'en')?.summary)
       .toBe('Read the current page and accessible iframes')
