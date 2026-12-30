@@ -2,6 +2,7 @@
 
 import type { ToolCall } from './tools.ts'
 import type { TabFrame } from './frames.ts'
+import { isFeishuReadCall, isFeishuWriteCall } from './feishu-call.ts'
 import type { ApprovalAuthorization, ApprovalPrompt } from '../security/approval.ts'
 import { getUiLocale, type UiLocale } from '../i18n.ts'
 
@@ -14,6 +15,7 @@ const STATE_CHANGING_ACTIONS = new Set([
   'browser_upload',
   'browser_navigate',
   'browser_open_tab',
+  'browser_open_window',
   'browser_back',
   'browser_forward',
   'browser_reload',
@@ -45,8 +47,7 @@ export function isDevToolsTool(name: string): boolean {
 /**
  * The approval prompt for one developer-tools call.
  *
- * Every devtools call requires its own consent or an explicit developer-tools
- * setting/session grant. Origin trust and unrestricted access never cover it. Only the
+ * Every devtools call requires the developer-tools setting. Origin trust and unrestricted access never cover it. Only the
  * model-facing presentation differs between read-shaped and action-shaped calls.
  * @param call - the tool call awaiting a decision.
  * @param frames - the controlled tab's frames, for the origin list.
@@ -66,8 +67,6 @@ export function devToolsApprovalForCall(
     action: call.name,
     summary: summarizeDevToolsAction(call, locale),
     origins: uniqueOrigins(frames.filter((frame) => frame.frameId === 0), frames),
-    // Session trust for devtools is granted through the dedicated prompt path,
-    // never as a blanket "trust this origin for every browser action".
     canTrust: false,
     devTools: true,
   }
@@ -105,6 +104,7 @@ function summarizeDevToolsAction(call: ToolCall, locale: UiLocale): string {
 
 /** A short, non-secret hint about which element a call targets. */
 function inlineArg(call: ToolCall): string {
+  if (typeof call.args.ref === 'string' && call.args.ref !== '') return safeInline(call.args.ref)
   if (typeof call.args.selector === 'string' && call.args.selector !== '') return safeInline(call.args.selector)
   if (typeof call.args.index === 'number') {
     const frame = typeof call.args.frame === 'number' && call.args.frame !== 0 ? `, frame ${call.args.frame}` : ''
@@ -120,6 +120,49 @@ export function approvalPromptForCall(
   frames: TabFrame[],
   locale: UiLocale = getUiLocale(),
 ): ApprovalPrompt | undefined {
+  if (isFeishuWriteCall(call)) {
+    const frameId = requestedFrame(call.args)
+    const target = frames.find((frame) => frame.frameId === frameId) ?? frames.find((frame) => frame.frameId === 0)
+    const origins = uniqueOrigins(target === undefined ? [] : [target], frames)
+    const action = typeof call.args.action === 'string' ? call.args.action : 'edit'
+    const length = typeof call.args.markdown === 'string' ? call.args.markdown.length : 0
+    const tableEdit = action !== 'write'
+    return {
+      kind: 'action',
+      action: 'browser_feishu',
+      summary: tableEdit
+        ? localized(locale, `Change the Feishu table (${action})`, `修改飞书表格（${action}）`)
+        : localized(
+          locale,
+          `Paste ${length} characters of Markdown into the Feishu document`,
+          `向飞书文档粘贴 ${length} 个字符的 Markdown`,
+        ),
+      origins,
+      canTrust: origins.length === 1,
+    }
+  }
+  if (isFeishuReadCall(call)) {
+    if (sharePageContent !== 'ask') return undefined
+    const targetFrames = frames.filter((frame) => frame.frameId === requestedFrame(call.args))
+    const tableRead = call.args.action === 'read_table' || call.name === 'browser_feishu_table'
+    return {
+      kind: 'read',
+      action: 'browser_feishu',
+      summary: tableRead
+        ? localized(locale, 'Read the Feishu table', '读取飞书表格')
+        : localized(
+          locale,
+          call.args.selection === true
+            ? 'Read the Feishu document selection as Markdown'
+            : 'Read the Feishu document as Markdown',
+          call.args.selection === true
+            ? '将飞书文档选区读取为 Markdown'
+            : '将飞书文档读取为 Markdown',
+        ),
+      origins: uniqueOrigins(targetFrames, frames),
+      canTrust: false,
+    }
+  }
   // A screenshot photographs exactly what the user sees — passwords, private
   // messages, account balances included — so it always prompts, regardless of
   // the page-content sharing preference. Only unrestricted access skips it.
@@ -149,13 +192,13 @@ export function approvalPromptForCall(
   }
 
   if (!STATE_CHANGING_ACTIONS.has(call.name)) return undefined
-  if (call.name === 'browser_open_tab') {
+  if (call.name === 'browser_open_tab' || call.name === 'browser_open_window') {
     const destination = originFromUrl(typeof call.args.url === 'string' ? call.args.url : '')
     return {
       kind: 'action',
       action: call.name,
       summary: summarizeAction(call, locale),
-      // A new tab does not mutate the current page; only the destination matters.
+      // A new tab/window does not mutate the current page; only the destination matters.
       origins: destination === undefined ? [] : [destination],
       canTrust: destination !== undefined,
     }
@@ -224,12 +267,16 @@ function summarizeAction(call: ToolCall, locale: UiLocale): string {
   const index = typeof call.args.index === 'number' ? call.args.index : '?'
   switch (call.name) {
     case 'browser_click': {
-      const target = typeof call.args.selector === 'string'
-        ? `selected element (${safeInline(call.args.selector)})`
-        : `element [${index}]`
-      const targetZh = typeof call.args.selector === 'string'
-        ? `选择器元素（${safeInline(call.args.selector)}）`
-        : `元素 [${index}]`
+      const target = typeof call.args.ref === 'string' && call.args.ref !== ''
+        ? `element ${safeInline(call.args.ref)}`
+        : typeof call.args.selector === 'string'
+          ? `selected element (${safeInline(call.args.selector)})`
+          : `element [${index}]`
+      const targetZh = typeof call.args.ref === 'string' && call.args.ref !== ''
+        ? `元素 ${safeInline(call.args.ref)}`
+        : typeof call.args.selector === 'string'
+          ? `选择器元素（${safeInline(call.args.selector)}）`
+          : `元素 [${index}]`
       const gesture = typeof call.args.action === 'string' && call.args.action !== 'click' ? ` ${call.args.action}` : ''
       return localized(locale, `${gesture.trim() === '' ? 'Click' : gesture.trim()} ${target}${frame}`, `${gesture === '' ? '点击' : gesture.trim()} ${targetZh}${frame}`)
     }
@@ -263,6 +310,20 @@ function summarizeAction(call: ToolCall, locale: UiLocale): string {
           locale,
           `Open a new tab at ${destination}`,
           `在新标签页打开 ${destination}`,
+        )
+    }
+    case 'browser_open_window': {
+      const destination = displayUrl(typeof call.args.url === 'string' ? call.args.url : '', locale)
+      return call.args.focused === false
+        ? localized(
+          locale,
+          `Open a background window at ${destination}`,
+          `在后台新窗口打开 ${destination}`,
+        )
+        : localized(
+          locale,
+          `Open a new window at ${destination}`,
+          `在新窗口打开 ${destination}`,
         )
     }
     case 'browser_clipboard': {
@@ -310,8 +371,6 @@ export interface ApprovalGateInput {
   prompt: ApprovalPrompt
   /** Persisted "allow developer tools" setting. */
   devToolsAllowed: boolean
-  /** Ephemeral devtools grant the user made in this side-panel session. */
-  devToolsSessionGrant: boolean
   /** The user's blanket browser-control switch. */
   unrestrictedAccess: boolean
   /** Result of the persistent + session origin allowlist for ordinary actions. */
@@ -331,8 +390,7 @@ export interface ApprovalGateInput {
  */
 export function resolveApprovalGate(input: ApprovalGateInput): ApprovalAuthorization | 'prompt' {
   if (input.prompt.devTools === true) {
-    if (input.devToolsSessionGrant || input.devToolsAllowed) return 'approved'
-    return 'prompt'
+    return input.devToolsAllowed ? 'approved' : 'denied'
   }
   if (input.unrestrictedAccess || input.coveredByTrustedOrigins) return 'approved'
   return 'prompt'

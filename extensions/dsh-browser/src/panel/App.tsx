@@ -509,6 +509,26 @@ function tabLabel(tab: AffinityTab | null, unknownTab: string): string {
   }
 }
 
+function tabHostname(tab: AffinityTab): string {
+  try {
+    return new URL(tab.url).hostname
+  } catch {
+    return ''
+  }
+}
+
+function ControlledPageStrip({ tab, copy }: { tab: AffinityTab; copy: PanelCopy }): React.JSX.Element {
+  const label = tabLabel(tab, copy.tabHandoff.unknownTab)
+  const host = tabHostname(tab)
+  return (
+    <div className="controlled-page" role="status" title={tab.url.trim() === '' ? label : tab.url}>
+      <span className="controlled-page-label">{copy.tabHandoff.controlling}</span>
+      <span className="controlled-page-title">{label}</span>
+      {host !== '' && host !== label && <span className="controlled-page-host">{host}</span>}
+    </div>
+  )
+}
+
 function TabAffinityBanner({
   state,
   copy,
@@ -518,6 +538,9 @@ function TabAffinityBanner({
   copy: PanelCopy
   onDecision: (decision: TabAffinityDecision) => void
 }): React.JSX.Element | null {
+  if (state?.status === 'following' && state.controlled !== null) {
+    return <ControlledPageStrip tab={state.controlled} copy={copy} />
+  }
   if (state === null || state.status === 'unbound' || state.status === 'following') return null
   const controlled = tabLabel(state.controlled, copy.tabHandoff.closedTab)
   const active = tabLabel(state.active, copy.tabHandoff.unknownTab)
@@ -1045,10 +1068,12 @@ export function App(): React.JSX.Element {
         sharePageContent: raw?.sharePageContent ?? 'auto',
         unrestrictedBrowserAccess: raw?.unrestrictedBrowserAccess ?? false,
         allowDevTools: raw?.allowDevTools ?? false,
+        allowFeishuTools: raw?.allowFeishuTools ?? false,
         trustedActionOrigins: raw?.trustedActionOrigins ?? [],
         approvalNotifications: raw?.approvalNotifications ?? true,
         autoResumeSession: raw?.autoResumeSession ?? true,
         askOnTabSwitch: raw?.askOnTabSwitch ?? true,
+        keepBrowserInBackground: raw?.keepBrowserInBackground === true,
       })
     })
   }, [])
@@ -2671,7 +2696,13 @@ export function App(): React.JSX.Element {
           copy={copy.seasonal}
           onChange={changeSeasonalTheme}
         />
-        <div className="settings-panel">
+        <details className="settings-panel settings-group" open>
+          <summary>
+            <span className="settings-group-copy">
+              <strong className="settings-group-title">{copy.settings.connectionSection}</strong>
+            </span>
+            <span className="settings-group-chevron" aria-hidden="true" />
+          </summary>
           <label>
             <span>{copy.settings.bridgeAddress}</span>
             <small>{copy.settings.bridgeHelp}</small>
@@ -2741,7 +2772,7 @@ export function App(): React.JSX.Element {
             />
             <span className="setting-toggle-control" aria-hidden="true"><span /></span>
           </label>
-          <div className="bridge-detection-actions">
+          <div className="bridge-detection-actions settings-reconnect">
             <button type="button" className="secondary" onClick={() => {
               void api.updateSettings({}, { reconnect: true }).then(undefined, (cause: unknown) => {
                 setError(cause instanceof Error ? cause.message : String(cause))
@@ -2773,8 +2804,14 @@ export function App(): React.JSX.Element {
               <option value="off">{copy.settings.sharingOff}</option>
             </select>
           </label>
-        </div>
-        <div className="settings-panel preference-toggles">
+        </details>
+        <details className="settings-panel preference-toggles settings-group" open>
+          <summary>
+            <span className="settings-group-copy">
+              <strong className="settings-group-title">{copy.settings.browserSection}</strong>
+            </span>
+            <span className="settings-group-chevron" aria-hidden="true" />
+          </summary>
           <label className="setting-toggle">
             <span className="setting-toggle-copy">
               <strong>{copy.settings.unrestrictedBrowserAccess}</strong>
@@ -2820,6 +2857,21 @@ export function App(): React.JSX.Element {
           </div>
           <label className="setting-toggle">
             <span className="setting-toggle-copy">
+              <strong>{copy.settings.allowFeishuTools}</strong>
+              <small>{copy.settings.allowFeishuToolsHelp}</small>
+            </span>
+            <input
+              className="setting-toggle-input"
+              type="checkbox"
+              checked={settings?.allowFeishuTools ?? false}
+              onChange={(event) => setSettings((current) => current === null
+                ? current
+                : { ...current, allowFeishuTools: event.target.checked })}
+            />
+            <span className="setting-toggle-control" aria-hidden="true"><span /></span>
+          </label>
+          <label className="setting-toggle">
+            <span className="setting-toggle-copy">
               <strong>{copy.settings.approvalNotifications}</strong>
               <small>{copy.settings.approvalNotificationsHelp}</small>
             </span>
@@ -2863,13 +2915,31 @@ export function App(): React.JSX.Element {
             />
             <span className="setting-toggle-control" aria-hidden="true"><span /></span>
           </label>
-        </div>
-        <section className="relay-config" aria-labelledby="relay-title">
-          <div className="relay-heading">
-            <span id="relay-title">
-              <strong>{copy.settings.relaySection}</strong>
+          <label className="setting-toggle">
+            <span className="setting-toggle-copy">
+              <strong>{copy.settings.keepBrowserInBackground}</strong>
+              <small>{copy.settings.keepBrowserInBackgroundHelp}</small>
+            </span>
+            <input
+              className="setting-toggle-input"
+              type="checkbox"
+              checked={settings?.keepBrowserInBackground ?? false}
+              onChange={(event) => setSettings((current) => current === null
+                ? current
+                : { ...current, keepBrowserInBackground: event.target.checked })}
+            />
+            <span className="setting-toggle-control" aria-hidden="true"><span /></span>
+          </label>
+        </details>
+        <details className="relay-config settings-group" open>
+          <summary>
+            <span className="settings-group-copy">
+              <strong className="settings-group-title" id="relay-title">{copy.settings.relaySection}</strong>
               <small>{copy.settings.relayHelp}</small>
             </span>
+            <span className="settings-group-chevron" aria-hidden="true" />
+          </summary>
+          <div className="relay-heading">
             <button className="secondary" onClick={addRelayProfile}>{copy.settings.relayAdd}</button>
           </div>
           {relayProfiles.length === 0 && <p>{copy.settings.relayEmpty}</p>}
@@ -2959,12 +3029,15 @@ export function App(): React.JSX.Element {
             </div>
           ))}
           {relayNotice !== null && <p className="hint">{relayNotice}</p>}
-        </section>
-        <section className="trusted-origins" aria-labelledby="trusted-origins-title">
-          <div>
-            <span id="trusted-origins-title">{copy.settings.trustedOrigins}</span>
-            <small>{copy.settings.trustedOriginsHelp}</small>
-          </div>
+        </details>
+        <details className="trusted-origins settings-group" open>
+          <summary>
+            <span className="settings-group-copy">
+              <strong className="settings-group-title" id="trusted-origins-title">{copy.settings.trustedOrigins}</strong>
+              <small>{copy.settings.trustedOriginsHelp}</small>
+            </span>
+            <span className="settings-group-chevron" aria-hidden="true" />
+          </summary>
           <div className="trusted-origin-add">
             <input
               aria-label={copy.settings.trustedOriginInput}
@@ -2985,7 +3058,7 @@ export function App(): React.JSX.Element {
               <button onClick={() => removeTrustedOrigin(origin)} aria-label={copy.settings.removeOrigin(origin)}>{copy.settings.remove}</button>
             </div>
           ))}
-        </section>
+        </details>
         <div className="settings-actions">
           <button className="primary" onClick={saveSettings}>{copy.settings.save}</button>
           <button className="secondary" onClick={() => setShowSettings(false)}>{copy.settings.cancel}</button>

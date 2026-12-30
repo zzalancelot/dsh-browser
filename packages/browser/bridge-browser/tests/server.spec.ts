@@ -142,6 +142,27 @@ describe('BridgeServer', () => {
     expect(h.bridge.devToolsSupported()).toBe(false)
   })
 
+  it('reports negotiated Feishu support from the live hello', async () => {
+    const h = await startBridge()
+    harnesses.push(h)
+    expect(h.bridge.feishuSupported()).toBe(false)
+
+    const ws = new WebSocket(h.url, { headers: { origin: EXT_ORIGIN } })
+    const frames: BridgeFrame[] = []
+    ws.on('message', (data) => { frames.push(JSON.parse(String(data)) as BridgeFrame) })
+    await waitFor(() => ws.readyState === WebSocket.OPEN)
+    send(ws, { t: 'hello', token: TOKEN, caps: { ...CAPS, feishu: { version: 1 } } })
+    await waitFor(() => frames.some((frame) => frame.t === 'hello.ok'))
+    expect(h.bridge.feishuSupported()).toBe(true)
+
+    const legacy = new WebSocket(h.url, { headers: { origin: EXT_ORIGIN } })
+    await waitFor(() => legacy.readyState === WebSocket.OPEN)
+    send(legacy, { t: 'hello', token: TOKEN, caps: CAPS })
+    await waitFor(() => h.bridge.feishuSupported() === false)
+    ws.close()
+    legacy.close()
+  })
+
   it('authenticates a valid hello and acknowledges caps', async () => {
     const h = await startBridge()
     harnesses.push(h)
@@ -701,6 +722,60 @@ describe('BridgeServer', () => {
     // The server processes the close asynchronously; poll for the outcome.
     await expect.poll(() => h.bridge.hasConnection()).toBe(false)
   })
+
+  it('drops a socket that left OPEN before its close event arrives', async () => {
+    const caps: Array<unknown> = []
+    const h = await startBridge({ onCapsChange: (next) => { caps.push(next) } })
+    harnesses.push(h)
+    const { ws, frames, done } = await connect(h.url)
+    send(ws, { t: 'hello', token: TOKEN, caps: CAPS })
+    await waitFor(() => frames.some((f) => f.t === 'hello.ok'))
+    expect(h.bridge.hasConnection()).toBe(true)
+
+    const slot = h.bridge as unknown as { current: { ws: { _readyState: number } } | null }
+    expect(slot.current).not.toBeNull()
+    // The close handler has not run yet, but the socket is no longer usable.
+    slot.current!.ws._readyState = WebSocket.CLOSING
+
+    expect(h.bridge.hasConnection()).toBe(false)
+    expect(caps.at(-1)).toBeUndefined()
+    expect(() => h.bridge.requestTool('browser_list_tabs', {}, new AbortController().signal))
+      .toThrowError(expect.objectContaining({
+        code: 'bridge-closed',
+        message: 'no browser extension is connected to the bridge',
+      }))
+
+    // A forced CLOSING state can stall the close handshake. Tear the client down
+    // and confirm the late close does not retract capabilities a second time.
+    ws.terminate()
+    await Promise.race([
+      done,
+      new Promise((resolve) => { setTimeout(resolve, 200) }),
+    ])
+    expect(caps.filter((item) => item === undefined)).toHaveLength(1)
+  })
+
+  it.each(['browser pages', 'browser read', 'Feishu support'] as const)(
+    'treats a socket that left OPEN as disconnected for %s', async (caller) => {
+      const caps: Array<unknown> = []
+      const h = await startBridge({ onCapsChange: (next) => { caps.push(next) } })
+      harnesses.push(h)
+      const { ws, frames } = await connect(h.url)
+      send(ws, { t: 'hello', token: TOKEN, caps: { ...CAPS, feishu: { version: 1 } } })
+      await waitFor(() => frames.some((f) => f.t === 'hello.ok'))
+      expect(h.bridge.feishuSupported()).toBe(true)
+
+      const slot = h.bridge as unknown as { current: { ws: { _readyState: number } } | null }
+      slot.current!.ws._readyState = WebSocket.CLOSING
+      const signal = new AbortController().signal
+      const closed = { code: 'bridge-closed', message: 'no browser extension is connected to the bridge' }
+      if (caller === 'browser pages') await expect(h.bridge.requestBrowserPages(signal)).rejects.toMatchObject(closed)
+      else if (caller === 'browser read') await expect(h.bridge.requestBrowserRead('s', 1, signal)).rejects.toMatchObject(closed)
+      else expect(h.bridge.feishuSupported()).toBe(false)
+      expect(slot.current).toBeNull()
+      expect(caps.filter((item) => item === undefined)).toHaveLength(1)
+      ws.terminate()
+    })
 
   it('closes sockets on unparseable frames and ignores client-only frames when ready', async () => {
     const h = await startBridge()

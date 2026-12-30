@@ -28,6 +28,8 @@ import {
   HELLO_TIMEOUT_MS,
   PING_INTERVAL_MS,
   isDevToolsCaps,
+  isFeishuCaps,
+  isFeishuToolName,
   parseBridgeFrame,
   type BridgeFrame,
   type BridgeCaps,
@@ -92,7 +94,7 @@ export interface BridgeServerDeps {
   /** Capabilities to echo in `hello.ok` (negotiated snapshot budgets). */
   caps: BridgeCaps
   /**
-   * Called after each accepted `hello`, with the capabilities that connection
+   * Called after each accepted `hello` or `caps.update`, with the capabilities that connection
    * advertised, and again with `undefined` when the active connection drops
    * (so the plugin can tear down the developer-tools group it registered for
    * that connection; a replacement by another `hello` fires the new caps
@@ -208,9 +210,12 @@ export class BridgeServer {
     timeoutMs: number = this.deps.toolTimeoutMs,
     sessionId?: string,
   ): Promise<unknown> {
-    const conn = this.current
+    const conn = this.liveConnection()
     if (conn === null) {
       throw new BridgeToolError('bridge-closed', 'no browser extension is connected to the bridge')
+    }
+    if (isFeishuToolName(name) && !this.feishuSupported()) {
+      throw new BridgeToolError('action-failed', 'Feishu tools are disabled in Settings. Enable Allow Feishu tools to offer these tools to the model.')
     }
     // A caller that already aborted must not dispatch: the abort listener
     // below does not replay for pre-aborted signals, so the call would be
@@ -290,7 +295,21 @@ export class BridgeServer {
 
   /** @returns whether an authenticated extension is currently connected. */
   hasConnection(): boolean {
-    return this.current !== null
+    return this.liveConnection() !== null
+  }
+
+  /**
+   * The authenticated socket, or null after dropping one that is no longer open.
+   * A close event can lag the socket state; callers must not treat that gap as
+   * a live extension.
+   */
+  private liveConnection(): ReadyConnection | null {
+    const conn = this.current
+    if (conn === null) return null
+    if (conn.ws.readyState === WebSocket.OPEN) return conn
+    this.replaceConnection()
+    this.deps.onCapsChange?.(undefined)
+    return null
   }
 
   /** List pages the connected extension can offer in the composer `@` menu. */
@@ -312,7 +331,7 @@ export class BridgeServer {
     signal: AbortSignal,
     timeoutMs: number,
   ): Promise<unknown> {
-    const conn = this.current
+    const conn = this.liveConnection()
     if (conn === null) {
       return Promise.reject(new BridgeToolError('bridge-closed', 'no browser extension is connected to the bridge'))
     }
@@ -362,7 +381,15 @@ export class BridgeServer {
    * @returns true only for a live connection whose `hello` advertised devtools.
    */
   devToolsSupported(): boolean {
-    return isDevToolsCaps(this.current?.clientCaps.devTools)
+    return isDevToolsCaps(this.liveConnection()?.clientCaps.devTools)
+  }
+
+  /**
+   * Whether the connected extension has turned the Feishu tool on.
+   * @returns true only for a live connection whose `hello` advertised Feishu tools.
+   */
+  feishuSupported(): boolean {
+    return isFeishuCaps(this.liveConnection()?.clientCaps.feishu)
   }
 
   private attach(ws: WebSocket, remoteAddress: string | undefined, origin: string | undefined, ifIdle: boolean): void {
@@ -403,7 +430,7 @@ export class BridgeServer {
         clearTimeout(helloTimer)
         helloTimer = undefined
         // 检查与接管之间没有异步操作，多个申请只能有一个成功。
-        if (ifIdle && this.current !== null) {
+        if (ifIdle && this.liveConnection() !== null) {
           ws.close(4003, 'bridge occupied')
           return
         }
@@ -475,6 +502,13 @@ export class BridgeServer {
 
   private handleReadyFrame(frame: BridgeFrame): void {
     switch (frame.t) {
+      case 'caps.update':
+        // Only the authenticated socket that still owns the slot reaches here.
+        if (this.current !== null) {
+          this.current.clientCaps = frame.caps
+          this.deps.onCapsChange?.(frame.caps)
+        }
+        break
       case 'rpc':
         this.routeRpc(frame)
         break

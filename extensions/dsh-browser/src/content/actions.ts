@@ -14,8 +14,42 @@ import { pageText, truncate } from './extract.ts'
 import { findElements, LocatorError, parseLocatorQuery, renderFound } from './find.ts'
 import type { ElementIds } from './ids.ts'
 import { dispatchPaste } from './paste.ts'
+import { dispatchPageVisiblePaste } from './page-paste.ts'
+import { dispatchPageVisiblePointer } from './page-pointer.ts'
+import { dispatchPageVisibleKey } from './page-key.ts'
+import {
+  feishuCaretReadyToAppend,
+  feishuDomToMarkdown,
+  feishuEditorText,
+  feishuInsideList,
+  feishuWriteLanded,
+  findFeishuDocRoot,
+  findFeishuEditMenuItem,
+  findFeishuModeButton,
+  findFeishuWriteTarget,
+  focusedFeishuBlock,
+  focusFeishuEditor,
+  focusFeishuWriteTarget,
+  isFeishuDocPage,
+} from './feishu-doc.ts'
+import {
+  feishuCellEditor,
+  feishuCellEditorAt,
+  feishuCellText,
+  feishuGridMarkdown,
+  feishuTableBlock,
+  feishuTableCommandPattern,
+  feishuTableGrid,
+  findFeishuTableCommand,
+  findFeishuTables,
+  mutateFeishuGrid,
+  parseFeishuTableRequest,
+  selectFeishuEditable,
+  selectFeishuTable,
+} from './feishu-table.ts'
 import type { SnapshotBudget } from './snapshot.ts'
 import { buildSnapshot, renderSnapshot } from './snapshot.ts'
+import { formatElementRef, parseElementRef } from '../shared/element-ref.ts'
 
 /** A settled action result. */
 export interface ActionResult {
@@ -125,10 +159,14 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => { setTimeout(resolve, ms) })
 }
 
+function localRefId(value: unknown): number | undefined {
+  return parseElementRef(value)?.id
+}
+
 function elementOrThrow(ids: ElementIds, index: number): Element {
   const el = ids.elementByIndex(index)
   if (el === undefined) {
-    throw new ActionError('action-failed', `Element [${index}] does not exist; the page may have changed. Call browser_snapshot again to get current indices.`)
+    throw new ActionError('action-failed', `Ref ${formatElementRef(index)} is stale or unknown. Call browser_snapshot again.`)
   }
   return el
 }
@@ -153,15 +191,16 @@ export class ActionError extends Error {
  * @returns the addressed element.
  */
 export function resolveActionTarget(args: Record<string, unknown>, ids: ElementIds): Element {
-  const hasIndex = args.index !== undefined
+  const refId = localRefId(args.ref)
+  const hasIndex = args.index !== undefined || refId !== undefined
   const selector = typeof args.selector === 'string' && args.selector !== '' ? args.selector : undefined
   if (hasIndex && selector !== undefined) {
-    throw new ActionError('bad-args', 'Provide either index or selector, not both.')
+    throw new ActionError('bad-args', 'Provide either ref or selector, not both.')
   }
   if (!hasIndex && selector === undefined) {
-    throw new ActionError('bad-args', 'Provide index or selector.')
+    throw new ActionError('bad-args', 'Provide ref or selector.')
   }
-  if (hasIndex) return elementOrThrow(ids, numberArg(args, 'index'))
+  if (hasIndex) return elementOrThrow(ids, refId ?? numberArg(args, 'index'))
   let found: Element | null
   try {
     found = document.querySelector(selector as string)
@@ -195,6 +234,10 @@ export interface ActionContext {
   budget: SnapshotBudget
   /** Enabled only when the background may share page content without another approval. */
   includePageDelta?: boolean
+  /** Chrome frame id used when rendering snapshot refs. */
+  frameId?: number
+  /** Opt-in Feishu document/table handling. */
+  allowFeishuTools?: boolean
 }
 
 /** Run one named action with its args. */
@@ -206,7 +249,10 @@ export async function runAction(action: string, args: Record<string, unknown>, c
       return clickAction(args, ctx)
     case 'browser_type':
       return typeAction(args, ctx)
+    case 'browser_fill':
+      return typeAction({ ...args, clear: true, replace: true }, ctx)
     case 'browser_press':
+    case 'browser_press_key':
       return pressAction(args, ctx)
     case 'browser_scroll':
       return scrollAction(args, ctx)
@@ -227,6 +273,10 @@ export async function runAction(action: string, args: Record<string, unknown>, c
       return getTextAction(args)
     case 'browser_wait':
       return waitAction(args, ctx)
+    case 'browser_feishu':
+    case 'browser_feishu_markdown':
+    case 'browser_feishu_table':
+      return feishuAction(action, args, ctx)
     default:
       throw new ActionError('bad-args', `Unknown action: ${action}`)
   }
@@ -237,14 +287,16 @@ function snapshotAction(args: Record<string, unknown>, ctx: ActionContext): Acti
     try {
       const query = parseLocatorQuery(args.query)
       const found = findElements(query)
-      return { text: renderFound(found, query, (el) => ctx.ids.indexOf(el)) }
+      return { text: renderFound(found, query, (el) => ctx.ids.indexOf(el), ctx.frameId) }
     } catch (error: unknown) {
       if (error instanceof LocatorError) throw new ActionError('bad-args', error.message)
       throw error instanceof Error ? error : new ActionError('action-failed', String(error))
     }
   }
-  const delta = args.delta === true
-  const region = typeof args.region === 'string' && args.region !== '' ? args.region : undefined
+  const delta = args.delta === true || args.includeDiff === true
+  const region = typeof args.region === 'string' && args.region !== ''
+    ? args.region
+    : typeof args.selector === 'string' && args.selector !== '' ? args.selector : undefined
   // A region that matches nothing must not look like an empty page.
   let regionMiss = false
   if (region !== undefined) {
@@ -255,7 +307,7 @@ function snapshotAction(args: Record<string, unknown>, ctx: ActionContext): Acti
     }
   }
   // 基线在每次快照后都更新：delta 调用才能相对上一次（无论是否 delta）比较。
-  const view = buildSnapshot(ctx.ids, { delta, region, budget: ctx.budget }, lastSnapshot)
+  const view = buildSnapshot(ctx.ids, { delta, region, frameId: ctx.frameId ?? 0, budget: ctx.budget }, lastSnapshot)
   lastSnapshot = view
   const rendered = renderSnapshot(view, delta)
   return {
@@ -276,7 +328,7 @@ function resetDeltaState(): void {
 /** Attach the settled page change while retaining the full view as the next delta baseline. */
 function withPageDelta(text: string, ctx: ActionContext): ActionResult {
   if (ctx.includePageDelta !== true || lastSnapshot === null) return { text }
-  const view = buildSnapshot(ctx.ids, { delta: true, budget: ctx.budget }, lastSnapshot)
+  const view = buildSnapshot(ctx.ids, { delta: true, frameId: ctx.frameId ?? 0, budget: ctx.budget }, lastSnapshot)
   lastSnapshot = view
   return {
     text,
@@ -288,8 +340,9 @@ function withPageDelta(text: string, ctx: ActionContext): ActionResult {
 function targetLabel(args: Record<string, unknown>, el: Element): string {
   // Selector- and focus-targeted calls have no index at all; reading through
   // `numberArg` here used to throw before the action even ran.
+  if (typeof args.ref === 'string' && args.ref !== '') return args.ref
   const index = args.index
-  if (typeof index === 'number' && Number.isInteger(index) && index >= 0) return `[${index}]`
+  if (typeof index === 'number' && Number.isInteger(index) && index >= 0) return formatElementRef(index)
   const selector = typeof args.selector === 'string' ? args.selector : ''
   return `${el.tagName.toLowerCase()} (${selector})`
 }
@@ -501,30 +554,57 @@ function typeIntoContentEditable(el: HTMLElement, text: string, replace: boolean
   host.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
+/**
+ * Refuse to type into a file input, which only accepts files.
+ * @param el - the typing target.
+ * @param args - the arguments that addressed the target.
+ */
+export function rejectFileInput(el: Element, args: Record<string, unknown>): void {
+  if (el instanceof HTMLInputElement && el.type === 'file') {
+    const focusedOnly = args.index === undefined && args.ref === undefined && args.selector === undefined
+    const label = focusedOnly ? 'the focused element' : targetLabel(args, el)
+    throw new ActionError(
+      'action-failed',
+      `Element ${label} is a file input and does not accept typed text. Use browser_upload to attach files.`,
+    )
+  }
+}
+
 async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
   const text = typeof args.text === 'string' ? args.text : ''
-  if (text === '') throw new ActionError('bad-args', 'text must not be empty.')
+  if (text === '' && args.clear !== true && args.replace !== true) {
+    throw new ActionError('bad-args', 'text must not be empty.')
+  }
   const mode = args.mode
-  if (mode !== undefined && mode !== 'auto' && mode !== 'insert') {
+  if (mode !== undefined && mode !== 'auto' && mode !== 'insert' && mode !== 'keystrokes') {
     throw new ActionError(
       'input-unavailable',
       `type mode "${String(mode)}" needs the trusted input channel, which the browser routes through its debugger.`,
     )
   }
-  const replace = args.replace === true
-  const focusedOnly = args.index === undefined && args.selector === undefined
+  const replace = args.replace === true || args.clear === true
+  const focusedOnly = args.index === undefined && args.ref === undefined && args.selector === undefined
   const el = focusedOnly ? document.activeElement : resolveActionTarget(args, ctx.ids)
   if (!(el instanceof Element)) {
     throw new ActionError('action-failed', 'No element has focus; click the target first or pass index or selector.')
   }
   const label = focusedOnly ? 'the focused element' : targetLabel(args, el)
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  if (ctx.allowFeishuTools !== false && isFeishuDocPage() && feishuCellEditor(el) !== null) {
+    await ensureFeishuEditable()
+    const cell = feishuCellEditor(el)
+    if (cell === null) throw new ActionError('action-failed', `Element ${label} is not a Feishu table cell.`)
+    await writeFeishuCell(cell, text, replace)
+  } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    rejectFileInput(el, args)
     if (mode === 'insert' && !replace) {
       const start = el.selectionStart
       const end = el.selectionEnd
       if (start === null || end === null) throw new ActionError('action-failed', 'This input does not expose a text selection.')
       setNativeValue(el, `${el.value.slice(0, start)}${text}${el.value.slice(end)}`)
       el.setSelectionRange(start + text.length, start + text.length)
+    } else if (args.slowly === true) {
+      if (replace) setNativeValue(el, '')
+      for (const char of text) setNativeValue(el, `${el.value}${char}`)
     } else {
       setNativeValue(el, replace ? text : `${el.value}${text}`)
     }
@@ -532,6 +612,12 @@ async function typeAction(args: Record<string, unknown>, ctx: ActionContext): Pr
     typeIntoContentEditable(el, text, replace, mode === 'insert')
   } else {
     throw new ActionError('action-failed', `Element ${label} is not editable (${el.tagName.toLowerCase()}).`)
+  }
+  if (args.submit === true && el instanceof HTMLElement) {
+    const accepted = await dispatchPageVisibleKey(el, 'Enter')
+    if (accepted && el instanceof HTMLInputElement && el.form !== null) {
+      el.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    }
   }
   await waitForPageSettled(TYPE_SETTLE)
   return withPageDelta(`Entered ${text.length} characters into ${label}.`, ctx)
@@ -560,25 +646,19 @@ async function pressAction(args: Record<string, unknown>, ctx: ActionContext): P
       modifiers.push(value)
     }
   }
-  if (args.index !== undefined || args.selector !== undefined) {
+  if (args.index !== undefined || args.ref !== undefined || args.selector !== undefined) {
     const el = resolveActionTarget(args, ctx.ids)
     if (el instanceof HTMLElement) el.focus()
   }
   const target = document.activeElement instanceof HTMLElement ? document.activeElement : document.body
-  const init: KeyboardEventInit = {
-    key,
-    bubbles: true,
-    cancelable: true,
-    altKey: modifiers.includes('Alt'),
-    ctrlKey: modifiers.includes('Control'),
-    metaKey: modifiers.includes('Meta'),
-    shiftKey: modifiers.includes('Shift'),
-  }
+  const keydown = action !== 'up'
+  const keyup = action !== 'down'
+  let accepted = false
   for (let count = 0; count < repeat; count += 1) {
-    if (action !== 'up') target.dispatchEvent(new KeyboardEvent('keydown', init))
-    if (action !== 'down') target.dispatchEvent(new KeyboardEvent('keyup', init))
+    if (await dispatchPageVisibleKey(target, key, { modifiers, keydown, keyup })) accepted = true
   }
-  if (key === 'Enter' && action !== 'up' && target instanceof HTMLInputElement && target.form !== null) {
+  // A page that cancels Enter has handled it; do not submit the form behind its back.
+  if (accepted && key === 'Enter' && keydown && target instanceof HTMLInputElement && target.form !== null) {
     target.form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
   }
   const chord = modifiers.length === 0 ? key : `${modifiers.join('+')}+${key}`
@@ -597,10 +677,10 @@ async function clipboardPasteAction(args: Record<string, unknown>, ctx: ActionCo
   const text = typeof args.text === 'string' ? args.text : ''
   if (text === '') throw new ActionError('bad-args', 'text must not be empty when pasting.')
   const html = typeof args.html === 'string' && args.html !== '' ? args.html : undefined
-  const focusedOnly = args.index === undefined && args.selector === undefined
+  const focusedOnly = args.index === undefined && args.ref === undefined && args.selector === undefined
   const el = focusedOnly ? document.activeElement : resolveActionTarget(args, ctx.ids)
   if (!(el instanceof Element)) {
-    throw new ActionError('action-failed', 'No element has focus; click the paste target first or pass index or selector.')
+    throw new ActionError('action-failed', 'No element has focus; click the paste target first or pass ref or selector.')
   }
   if (el instanceof HTMLElement) el.focus()
   const accepted = dispatchPaste(el, { text, ...(html === undefined ? {} : { html }) })
@@ -709,6 +789,320 @@ async function waitAction(args: Record<string, unknown>, ctx: ActionContext): Pr
   await waitForPageSettled(EXPLICIT_WAIT_SETTLE)
   if (ms > 0) await sleep(ms)
   return withPageDelta(`The page is stable${ms > 0 ? ` after an additional ${ms}ms wait` : ''}.`, ctx)
+}
+
+/** One Feishu tool: document Markdown, or a table when the action names a table. */
+async function feishuAction(name: string, args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  const action = typeof args.action === 'string' ? args.action : undefined
+  const table = name === 'browser_feishu_table'
+    || action === 'read_table'
+    || action === 'set_cell'
+    || action === 'insert_row'
+    || action === 'insert_column'
+    || action === 'delete_row'
+    || action === 'delete_column'
+  if (table) {
+    const tableArgs = action === 'read_table' || (name === 'browser_feishu_table' && action === undefined)
+      ? { ...args, action: 'read' }
+      : args
+    return feishuTableAction(tableArgs, ctx)
+  }
+  if (name === 'browser_feishu' && action !== 'read' && action !== 'write' && action !== undefined) {
+    throw new ActionError('bad-args', 'action must be read, write, read_table, set_cell, insert_row, insert_column, delete_row, or delete_column.')
+  }
+  return feishuMarkdownAction(args, ctx)
+}
+
+async function feishuMarkdownAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  const action = args.action === 'write' ? 'write' : args.action === 'read' || args.action === undefined ? 'read' : undefined
+  if (action === undefined) {
+    throw new ActionError('bad-args', 'action must be "read" or "write".')
+  }
+  if (!isFeishuDocPage()) {
+    throw new ActionError('action-failed', 'This page is not a Feishu/Lark cloud document (docx/wiki/docs).')
+  }
+  if (action === 'read') {
+    const root = findFeishuDocRoot()
+    if (root === null) {
+      throw new ActionError('action-failed', 'Could not find the Feishu document content root.')
+    }
+    let markdown = ''
+    const useSelection = args.selection === true
+    if (useSelection) {
+      const selection = document.getSelection()
+      if (selection !== null && !selection.isCollapsed && selection.rangeCount > 0) {
+        const range = selection.getRangeAt(0)
+        if (root.contains(range.commonAncestorContainer)) {
+          const wrap = document.createElement('div')
+          wrap.appendChild(range.cloneContents())
+          markdown = feishuDomToMarkdown(wrap)
+          if (markdown === '') markdown = selection.toString().replace(/\u00a0/g, ' ').trim()
+        }
+      }
+      if (markdown === '') {
+        throw new ActionError('action-failed', 'No usable selection inside the Feishu document.')
+      }
+    } else {
+      markdown = feishuDomToMarkdown(root)
+    }
+    if (markdown === '') return { text: '(empty Feishu document)' }
+    const truncated = truncate(markdown, 48_000)
+    return {
+      text: truncated.text + (truncated.truncated > 0 ? `\n(Truncated ${truncated.truncated} characters.)` : ''),
+    }
+  }
+
+  const markdown = typeof args.markdown === 'string' ? args.markdown : ''
+  if (markdown === '') {
+    throw new ActionError('bad-args', 'markdown must not be empty when action is "write".')
+  }
+  await ensureFeishuEditable()
+  const editor = await openFeishuAppendCaret()
+  if (editor === null) {
+    throw new ActionError('action-failed', 'Could not find the Feishu document editor.')
+  }
+  const before = feishuEditorText()
+  const accepted = await dispatchPageVisiblePaste(editor, markdown)
+  await waitForPageSettled(ACTION_SETTLE)
+  const after = feishuEditorText()
+  if (!feishuWriteLanded(before, after, markdown)) {
+    const reason = accepted
+      ? 'the editor accepted the paste but the Markdown did not appear in the document'
+      : 'the page did not consume the paste event and the document did not change'
+    throw new ActionError('action-failed', `Feishu Markdown write failed: ${reason}.`)
+  }
+  return withPageDelta(`Wrote ${markdown.length} characters of Markdown into the Feishu document.`, ctx)
+}
+
+/**
+ * Place the caret in a new paragraph after the document body.
+ * A filled block, or a caret inside a list, gets Enter until the caret is in
+ * an empty paragraph outside the list.
+ */
+async function openFeishuAppendCaret(): Promise<HTMLElement | null> {
+  let editor = focusFeishuWriteTarget() ?? focusFeishuEditor()
+  if (editor === null) return null
+  if (feishuCaretReadyToAppend()) return editor
+  for (let step = 0; step < 6; step++) {
+    const current = focusedFeishuBlock() ?? editor
+    await dispatchPageVisibleKey(current, 'Enter')
+    await waitForPageSettled(ACTION_SETTLE)
+    const slot = findFeishuWriteTarget()
+    if (slot !== null) editor = placeCaretAgain(slot)
+    if (feishuCaretReadyToAppend()) return focusedFeishuBlock() ?? editor
+    if (!feishuInsideList(focusedFeishuBlock() ?? editor) && step > 0) break
+  }
+  return focusFeishuWriteTarget() ?? editor
+}
+
+function placeCaretAgain(slot: HTMLElement): HTMLElement {
+  slot.focus()
+  return focusFeishuWriteTarget() ?? slot
+}
+
+async function feishuTableAction(args: Record<string, unknown>, ctx: ActionContext): Promise<ActionResult> {
+  if (!isFeishuDocPage()) {
+    throw new ActionError('action-failed', 'This page is not a Feishu/Lark cloud document (docx/wiki/docs).')
+  }
+  let request
+  try {
+    request = parseFeishuTableRequest(args)
+  } catch (error) {
+    throw new ActionError('bad-args', error instanceof Error ? error.message : 'Invalid table request.')
+  }
+  const table = findFeishuTables()[request.table - 1]
+  if (table === undefined) {
+    throw new ActionError('action-failed', `No Feishu table ${request.table} is visible in the document.`)
+  }
+  const before = feishuTableGrid(table)
+  if (request.action === 'read') {
+    return { text: feishuGridMarkdown(before) || '(empty Feishu table)' }
+  }
+  await ensureFeishuEditable()
+  if (request.action === 'set_cell') {
+    if (request.text === '') throw new ActionError('bad-args', 'text must not be empty when setting a cell.')
+    const editor = feishuCellEditorAt(table, request.row, request.column)
+    if (editor === null) {
+      throw new ActionError('bad-args', `Cell r${request.row}c${request.column} is outside the table.`)
+    }
+    await writeFeishuCell(editor, request.text, true)
+    const after = feishuTableGrid(findFeishuTables()[request.table - 1] ?? table)
+    const summary = ctx.includePageDelta === false
+      ? `Set Feishu table cell r${request.row}c${request.column} to ${request.text}.`
+      : `Set Feishu table cell r${request.row}c${request.column} to ${request.text}.\n${feishuGridMarkdown(after)}`
+    return withPageDelta(summary, ctx)
+  }
+  let next: string[][]
+  try {
+    next = mutateFeishuGrid(before, request)
+  } catch (error) {
+    throw new ActionError('bad-args', error instanceof Error ? error.message : 'Invalid table edit.')
+  }
+  const tablesBefore = findFeishuTables().length
+  if (await applyNativeFeishuTableCommand(table, request, next, tablesBefore)) {
+    const updated = findFeishuTables()[request.table - 1]
+    const after = updated === undefined ? [] : feishuTableGrid(updated)
+    const summary = ctx.includePageDelta === false
+      ? `Updated the Feishu table with ${request.action}.`
+      : `Updated the Feishu table with ${request.action}.\n${feishuGridMarkdown(after)}`
+    return withPageDelta(summary, ctx)
+  }
+  const markdown = feishuGridMarkdown(next)
+  const live = findFeishuTables()[request.table - 1] ?? table
+  selectFeishuTable(live)
+  await tablePageHop(dispatchPageVisiblePaste(feishuTableBlock(live), markdown), false)
+  await waitForPageSettled(ACTION_SETTLE)
+  const tables = findFeishuTables()
+  const updated = tables[request.table - 1]
+  const after = updated === undefined ? [] : feishuTableGrid(updated)
+  if (tables.length !== tablesBefore || !sameGridShape(after, next)) {
+    throw new ActionError(
+      'action-failed',
+      `Feishu table ${request.action} did not land. The table is still ${after.length}x${after[0]?.length ?? 0}.`,
+    )
+  }
+  const summary = ctx.includePageDelta === false
+    ? `Updated the Feishu table with ${request.action}.`
+    : `Updated the Feishu table with ${request.action}.\n${feishuGridMarkdown(after)}`
+  return withPageDelta(summary, ctx)
+}
+
+async function applyNativeFeishuTableCommand(
+  table: HTMLTableElement,
+  request: ReturnType<typeof parseFeishuTableRequest>,
+  next: string[][],
+  tablesBefore: number,
+): Promise<boolean> {
+  const pattern = feishuTableCommandPattern(request)
+  if (pattern === null) return false
+  const row = request.row > 0 ? request.row : Math.max(table.rows.length, 1)
+  const column = request.column > 0 ? request.column : Math.max(table.rows[0]?.cells.length ?? 1, 1)
+  const cell = table.rows[row - 1]?.cells[column - 1]
+  if (cell instanceof HTMLElement) {
+    cell.scrollIntoView({ block: 'center', behavior: 'instant' })
+    await clickFeishuTableControl(cell)
+    await waitForPageSettled(ACTION_SETTLE)
+  }
+  let command = findFeishuTableCommand(pattern)
+  if (command === null && (request.action === 'delete_row' || request.action === 'delete_column') && cell instanceof HTMLElement) {
+    await clickFeishuTableControl(cell, { button: 'right' })
+    await waitForPageSettled(ACTION_SETTLE)
+    command = findFeishuTableCommand(pattern)
+  }
+  if (command === null) return false
+  await clickFeishuTableControl(command)
+  await waitForPageSettled(ACTION_SETTLE)
+  const tables = findFeishuTables()
+  const updated = tables[request.table - 1]
+  const after = updated === undefined ? [] : feishuTableGrid(updated)
+  return tables.length === tablesBefore && sameGridShape(after, next)
+}
+
+const TABLE_PAGE_HOP_MS = 6_000
+
+/** Stop waiting when a page-world hop does not answer, so a table edit can still report. */
+async function tablePageHop<T>(work: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), TABLE_PAGE_HOP_MS)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+function pointerButton(value: unknown): number {
+  if (value === 'right' || value === 2) return 2
+  if (value === 'middle' || value === 1) return 1
+  return 0
+}
+
+async function clickFeishuControl(target: HTMLElement, args: Record<string, unknown> = {}): Promise<void> {
+  const button = pointerButton(args.button)
+  const clicked = await dispatchPageVisiblePointer(target, { button })
+  if (!clicked) dispatchPointerClick(target, 1, button, [])
+}
+
+/** Table chrome clicks stop waiting when the page-world hop does not answer. */
+async function clickFeishuTableControl(target: HTMLElement, args: Record<string, unknown> = {}): Promise<void> {
+  const button = pointerButton(args.button)
+  const clicked = await tablePageHop(dispatchPageVisiblePointer(target, { button }), false)
+  if (!clicked) dispatchPointerClick(target, 1, button, [])
+}
+
+async function writeFeishuCell(editor: HTMLElement, text: string, replace: boolean): Promise<void> {
+  await pasteFeishuCell(editor, text, replace)
+  if (replace && feishuCellText(editor) !== text) {
+    await pasteFeishuCell(editor, text, true)
+  }
+  const shown = feishuCellText(editor)
+  const kept = replace ? shown === text : shown.includes(text)
+  if (!kept) {
+    throw new ActionError('action-failed', `Feishu table cell did not keep ${text}.`)
+  }
+}
+
+async function pasteFeishuCell(editor: HTMLElement, text: string, replace: boolean): Promise<void> {
+  selectFeishuEditable(editor)
+  if (replace) {
+    const selectAllModifier = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? 'Meta' : 'Control'
+    await dispatchPageVisibleKey(editor, 'a', { modifiers: [selectAllModifier] })
+    selectFeishuEditable(editor)
+  } else {
+    const selection = editor.ownerDocument.getSelection()
+    selection?.collapseToEnd()
+  }
+  await dispatchPageVisiblePaste(editor, text)
+  await waitForPageSettled(ACTION_SETTLE)
+}
+
+function sameGridShape(actual: string[][], expected: string[][]): boolean {
+  if (actual.length !== expected.length) return false
+  return actual.every((row, index) => row.length === (expected[index]?.length ?? -1))
+}
+
+/** Open Feishu's mode menu and choose editable document when the doc is read-only. */
+async function ensureFeishuEditable(): Promise<void> {
+  const openItem = findFeishuEditMenuItem()
+  if (openItem !== null) {
+    await clickFeishuControl(openItem)
+    await waitForEditMenuToClose()
+    return
+  }
+  const mode = findFeishuModeButton()
+  if (mode === null) return
+  await clickFeishuControl(mode)
+  const appeared = await waitForEditMenu()
+  if (!appeared) return
+  const item = findFeishuEditMenuItem()
+  if (item === null) return
+  await clickFeishuControl(item)
+  await waitForEditMenuToClose()
+}
+
+async function waitForEditMenu(): Promise<boolean> {
+  const started = Date.now()
+  while (Date.now() - started < 1_200) {
+    if (findFeishuEditMenuItem() !== null) return true
+    await sleep(40)
+  }
+  return findFeishuEditMenuItem() !== null
+}
+
+async function waitForEditMenuToClose(): Promise<void> {
+  const started = Date.now()
+  while (Date.now() - started < 1_500) {
+    if (findFeishuEditMenuItem() === null) {
+      await waitForPageSettled(ACTION_SETTLE)
+      return
+    }
+    await sleep(40)
+  }
+  await waitForPageSettled(ACTION_SETTLE)
 }
 
 function numberArg(args: Record<string, unknown>, name: string): number {

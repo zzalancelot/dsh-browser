@@ -85,17 +85,36 @@ describe('rowFromEvent', () => {
 })
 
 describe('toolSummary', () => {
+  it('shows the operation for grouped tools in live and stored messages', () => {
+    expect(toolSummary('browser_tabs', '{"action":"close","tabId":18}', 'zh')).toBe('关闭标签页')
+    expect(toolSummary('browser_tabs', { action: 'follow' }, 'en')).toBe('Follow tab')
+    expect(toolSummary('browser_navigate', { action: 'back' }, 'zh')).toBe('返回上一页')
+    expect(toolSummary('browser_devtools_network', '{"action":"get","index":2}', 'zh')).toBe('查看请求详情 #2')
+    expect(toolSummary('browser_tabs', '{"action":"constructor"}', 'en')).toBe('Manage tabs')
+  })
+
+
+  it('labels screenshot, clipboard, upload, and Feishu calls in both locales', () => {
+    for (const name of ['browser_screenshot', 'browser_clipboard', 'browser_upload', 'browser_feishu']) {
+      for (const locale of ['en', 'zh'] as const) expect(toolSummary(name, {}, locale)).not.toBe(name)
+    }
+    expect(toolSummary('browser_screenshot', {}, 'en')).toBe('Capture screenshot')
+    expect(toolSummary('browser_upload', { index: 4 }, 'zh')).toBe('上传文件 #4')
+  })
+
   it('appends the inventory index when present', () => {
     expect(toolSummary('browser_click', '{"index":7}', 'zh')).toBe('点击元素 #7')
     expect(toolSummary('browser_snapshot', '{"delta":true}', 'zh')).toBe('读取页面')
     expect(toolSummary('browser_navigate', 'not-json', 'zh')).toBe('打开页面')
     expect(toolSummary('browser_open_tab', '{"url":"https://example.com"}', 'zh')).toBe('打开新标签页')
+    expect(toolSummary('browser_open_window', '{"url":"https://example.com"}', 'zh')).toBe('打开新窗口')
     expect(toolSummary('browser_list_tabs', '{}', 'zh')).toBe('列出标签页')
     expect(toolSummary('browser_follow_tab', '{"tabId":17}', 'zh')).toBe('跟随标签页')
     expect(toolSummary('browser_close_tab', '{"tabId":18}', 'zh')).toBe('关闭标签页')
     expect(toolSummary('custom_tool', '{}', 'zh')).toBe('custom_tool')
     expect(toolSummary('browser_click', '{"index":7}', 'en')).toBe('Click element #7')
     expect(toolSummary('browser_open_tab', '{"url":"https://example.com"}', 'en')).toBe('Open new tab')
+    expect(toolSummary('browser_open_window', '{"url":"https://example.com"}', 'en')).toBe('Open new window')
     expect(toolSummary('browser_list_tabs', '{}', 'en')).toBe('List open tabs')
     expect(toolSummary('browser_follow_tab', '{"tabId":17}', 'en')).toBe('Follow tab')
     expect(toolSummary('browser_close_tab', '{"tabId":18}', 'en')).toBe('Close tab')

@@ -81,18 +81,15 @@ export function registerScreenshotTool(
 
   const tool = defineTool({
     name: 'browser_screenshot',
-    description: 'Capture the current viewport of the controlled tab as an image and return it for visual inspection. '
-      + 'The image is attached as an image content block. Only the active tab of its window can be captured, '
-      + 'and only http/https pages.',
+    description: 'Focused window, active HTTP(S) viewport. Fields unmasked.',
     parameters: {
       format: {
         type: 'string',
         enum: ['png', 'jpeg'],
-        description: 'Image format. png is lossless; jpeg is smaller. Defaults to png.',
       },
       quality: {
         type: 'number',
-        description: 'JPEG quality, 1-100. Defaults to 85. Ignored for png.',
+        description: 'JPEG only, 1-100, default 85.',
       },
     },
     timeoutMs: options.toolTimeoutMs,

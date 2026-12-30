@@ -105,13 +105,45 @@ export interface BridgeCaps {
   maxInteractiveItems: number
   /** Present only when the connected extension supports the developer-tools group. */
   devTools?: DevToolsCaps
+  /** Present only when the connected extension has turned Feishu tools on. */
+  feishu?: FeishuCaps
+  /** Effective page sharing. Older clients omit this field. */
+  pageContent?: boolean
+}
+
+/**
+ * Feishu tool capability the extension advertises when the user turns the
+ * Feishu switch on. Absent while that switch is off, which keeps the group
+ * unregistered.
+ */
+export interface FeishuCaps {
+  /** Wire version of the Feishu tool group. */
+  version: typeof FEISHU_CAPS_VERSION
 }
 
 /** Version of the developer-tools tool group this plugin speaks. */
 export const DEVTOOLS_CAPS_VERSION = 1
 
+/** Version of the Feishu tool group this plugin speaks. */
+export const FEISHU_CAPS_VERSION = 1
+
 /**
- * The developer-tools group's wire action names (tool name == action name).
+ * The Feishu group's wire action names (tool name == action name).
+ * Registered only while the connected extension advertises `caps.feishu`.
+ */
+export const FEISHU_TOOL_NAMES = [
+  'browser_feishu',
+] as const
+
+/** Earlier names for the same Feishu group. They stay gated if a leftover call arrives. */
+const FEISHU_TOOL_ALIASES = [
+  'browser_feishu',
+  'browser_feishu_markdown',
+  'browser_feishu_table',
+] as const
+
+/**
+ * Developer-tools wire operations. The model uses one tool for all network actions.
  * Registered only while the connected extension advertises `caps.devTools`.
  */
 export const DEVTOOLS_TOOL_NAMES = [
@@ -130,6 +162,7 @@ export const DEVTOOLS_TOOL_NAMES = [
 export type ClientFrame =
   /** First frame, within HELLO_TIMEOUT_MS of socket open. */
   | { t: 'hello'; token: string; caps: BridgeCaps }
+  | { t: 'caps.update'; caps: BridgeCaps }
   /** Unary call projected by the active dsh Host adapter. */
   | { t: 'rpc'; id: string; method: string; payload: unknown }
   /** Answer or cancel a pending Host interaction waterfall. */
@@ -210,6 +243,8 @@ export function parseBridgeFrame(text: string): BridgeFrame | undefined {
   const frame = value as Record<string, unknown>
   if (typeof frame.t !== 'string') return undefined
   switch (frame.t) {
+    case 'caps.update':
+      return isCaps(frame.caps) ? { t: 'caps.update', caps: frame.caps } : undefined
     case 'hello':
       return typeof frame.token === 'string'
         && isCaps(frame.caps)
@@ -318,13 +353,26 @@ function isCaps(value: unknown): value is BridgeCaps {
     && caps.snapshotMaxChars >= MIN_SNAPSHOT_MAX_CHARS
     && typeof caps.maxInteractiveItems === 'number' && caps.maxInteractiveItems > 0
     // Optional: an older extension omits it and simply gets no devtools tools.
+    && (caps.pageContent === undefined || typeof caps.pageContent === 'boolean')
     && (caps.devTools === undefined || isDevToolsCaps(caps.devTools))
+    && (caps.feishu === undefined || isFeishuCaps(caps.feishu))
 }
 
 /** Validate the optional developer-tools capability; unknown versions are unusable. */
 export function isDevToolsCaps(value: unknown): value is DevToolsCaps {
   return typeof value === 'object' && value !== null
     && (value as Record<string, unknown>).version === DEVTOOLS_CAPS_VERSION
+}
+
+/** Validate the optional Feishu capability; unknown versions are unusable. */
+export function isFeishuCaps(value: unknown): value is FeishuCaps {
+  return typeof value === 'object' && value !== null
+    && (value as Record<string, unknown>).version === FEISHU_CAPS_VERSION
+}
+
+/** Whether a wire name belongs to the opt-in Feishu tool group. */
+export function isFeishuToolName(name: string): boolean {
+  return (FEISHU_TOOL_ALIASES as readonly string[]).includes(name)
 }
 
 function isToolError(value: unknown): value is ToolError {

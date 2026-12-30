@@ -51,6 +51,7 @@ export interface PanelCopy {
     lostTitle: string
     lostBody: string
     useCurrent: string
+    controlling: string
   }
   question: {
     eyebrow: string
@@ -67,6 +68,8 @@ export interface PanelCopy {
     back: string
     eyebrow: string
     title: string
+    connectionSection: string
+    browserSection: string
     language: string
     languageHelp: string
     languageAuto: string
@@ -99,6 +102,8 @@ export interface PanelCopy {
     unrestrictedBrowserAccessHelp: string
     allowDevTools: string
     allowDevToolsHelp: string
+    allowFeishuTools: string
+    allowFeishuToolsHelp: string
     devToolsUnsupported: string
     devToolsOff: string
     devToolsIdle: string
@@ -111,6 +116,8 @@ export interface PanelCopy {
     autoResumeSessionHelp: string
     askOnTabSwitch: string
     askOnTabSwitchHelp: string
+    keepBrowserInBackground: string
+    keepBrowserInBackgroundHelp: string
     trustedOrigins: string
     trustedOriginsHelp: string
     trustedOriginInput: string
@@ -337,6 +344,8 @@ const EN: PanelCopy = {
       browser_scroll: 'Scroll page',
       browser_navigate: 'Open page',
       browser_open_tab: 'Open new tab',
+      browser_open_window: 'Open new window',
+      browser_tabs: 'Manage tabs',
       browser_list_tabs: 'List open tabs',
       browser_follow_tab: 'Follow tab',
       browser_close_tab: 'Close tab',
@@ -345,6 +354,10 @@ const EN: PanelCopy = {
       browser_reload: 'Reload page',
       browser_get_text: 'Extract text',
       browser_wait: 'Wait for page',
+      browser_screenshot: 'Capture screenshot',
+      browser_clipboard: 'Use clipboard',
+      browser_upload: 'Upload file',
+      browser_feishu: 'Use Feishu',
       browser_devtools_elements: 'Inspect element',
       browser_devtools_set_element_style: 'Edit element CSS',
       browser_devtools_set_element_attribute: 'Edit element attribute',
@@ -374,6 +387,7 @@ const EN: PanelCopy = {
     lostTitle: 'The controlled tab was closed',
     lostBody: 'Browser actions are paused to avoid operating the wrong page.',
     useCurrent: 'Use current page',
+    controlling: 'Controlling',
   },
   question: {
     eyebrow: 'Waiting for your answer',
@@ -390,6 +404,8 @@ const EN: PanelCopy = {
     back: 'Back to chat',
     eyebrow: 'Browser assistant',
     title: 'Settings',
+    connectionSection: 'Connection',
+    browserSection: 'Browser controls',
     language: 'Language',
     languageHelp: 'Language of the assistant panel and its notifications. Takes effect immediately.',
     languageAuto: 'Automatic (follow browser)',
@@ -421,10 +437,12 @@ const EN: PanelCopy = {
     unrestrictedBrowserAccess: 'Allow unrestricted browser control',
     unrestrictedBrowserAccessHelp: 'Let the model read every HTTP(S) page, inspect all open tab titles and URLs, and perform actions—including following and closing tabs—without confirmation. Browser-protected page content remains inaccessible.',
     allowDevTools: 'Allow developer tools',
-    allowDevToolsHelp: 'High privilege: lets the model inspect and modify page elements and CSS, run JavaScript in the page, and read captured network requests. Off by default, where every call asks for approval. The browser cannot keep its own DevTools open on a tab while this is attached.',
+    allowDevToolsHelp: 'High privilege: lets the model inspect and modify page elements and CSS, run JavaScript in the page, and read captured network requests. Off by default. Disabling hides these tools, native input and uploads from the model. Turning it on does not attach the debugger; a call attaches only the domains it needs and detaches afterward, unless network capture is running. The browser cannot keep its own DevTools open on a tab while this is attached.',
+    allowFeishuTools: 'Allow Feishu tools',
+    allowFeishuToolsHelp: 'Let the model read and edit Feishu/Lark cloud documents and their tables. Off by default; while it is off this tool is not loaded.',
     devToolsUnsupported: 'Unavailable — this browser does not provide the debugger API.',
-    devToolsOff: 'Off — every call asks for approval.',
-    devToolsIdle: 'Enabled — the debugger attaches on the first call.',
+    devToolsOff: 'Off — hidden from the model.',
+    devToolsIdle: 'Enabled — the debugger attaches for a call and detaches afterward, unless network capture is running.',
     devToolsAttached: 'Debugger attached',
     devToolsError: 'Last error:',
     devToolsDetach: 'Detach now',
@@ -434,6 +452,8 @@ const EN: PanelCopy = {
     autoResumeSessionHelp: 'Reopen the conversation associated with this tab and page path; other pages start a new conversation',
     askOnTabSwitch: 'Ask when switching tabs',
     askOnTabSwitchHelp: 'Ask whether the assistant should follow you to the new tab. When off, it always stays on its original page.',
+    keepBrowserInBackground: 'Keep browser in background',
+    keepBrowserInBackgroundHelp: 'The assistant opens and follows tabs and windows without bringing them to the front. Screenshots still need a visible, focused page.',
     trustedOrigins: 'Always-allowed domains',
     trustedOriginsHelp: 'The approval dialog can trust a domain for the current side-panel session only. Domains added here permanently skip action confirmation when every known origin is trusted. Wildcards include the base domain and subdomains, and stay scoped to their scheme and port; `*.example.com` defaults to HTTPS.',
     trustedOriginInput: 'Domain to always trust (e.g. https://example.com or https://*.example.com)',
@@ -662,6 +682,8 @@ const ZH: PanelCopy = {
       browser_scroll: '滚动页面',
       browser_navigate: '打开页面',
       browser_open_tab: '打开新标签页',
+      browser_open_window: '打开新窗口',
+      browser_tabs: '管理标签页',
       browser_list_tabs: '列出标签页',
       browser_follow_tab: '跟随标签页',
       browser_close_tab: '关闭标签页',
@@ -670,6 +692,10 @@ const ZH: PanelCopy = {
       browser_reload: '刷新页面',
       browser_get_text: '提取文字',
       browser_wait: '等待页面',
+      browser_screenshot: '截取屏幕',
+      browser_clipboard: '使用剪贴板',
+      browser_upload: '上传文件',
+      browser_feishu: '操作飞书',
       browser_devtools_elements: '查看元素',
       browser_devtools_set_element_style: '修改元素 CSS',
       browser_devtools_set_element_attribute: '修改元素属性',
@@ -699,6 +725,7 @@ const ZH: PanelCopy = {
     lostTitle: '受控标签页已关闭',
     lostBody: '为避免操作错页，浏览器操作已暂停。',
     useCurrent: '使用当前页面',
+    controlling: '正在控制',
   },
   question: {
     eyebrow: '等待你的回答',
@@ -715,6 +742,8 @@ const ZH: PanelCopy = {
     back: '返回对话',
     eyebrow: '浏览器助手',
     title: '设置',
+    connectionSection: '连接',
+    browserSection: '浏览器控制',
     language: '界面语言',
     languageHelp: '助手侧栏与通知所用语言，切换后立即生效。',
     languageAuto: '自动（跟随浏览器）',
@@ -746,10 +775,12 @@ const ZH: PanelCopy = {
     unrestrictedBrowserAccess: '允许模型完全控制浏览器',
     unrestrictedBrowserAccessHelp: '模型无需确认即可读取所有 HTTP(S) 页面、查看全部已打开标签页的标题和链接，并执行包括跟随、关闭标签页在内的所有操作。浏览器受保护页面的内容仍不可访问。',
     allowDevTools: '允许开发者工具',
-    allowDevToolsHelp: '高权限功能：允许模型查看并修改页面元素与 CSS、在页面中执行 JavaScript、读取已捕获的网络请求。默认关闭，关闭时每次调用都会弹出审批。附加调试器期间，浏览器无法在同一标签页打开自带的开发者工具。',
+    allowDevToolsHelp: '高权限功能：允许模型查看并修改页面元素与 CSS、在页面中执行 JavaScript、读取已捕获的网络请求。默认关闭。关闭后模型不可使用这些工具、原生输入和文件上传。打开开关不会附加调试器，调用时仅启用所需调试域并在结束后断开；网络抓包进行中除外。附加调试器期间，浏览器无法在同一标签页打开自带的开发者工具。',
+    allowFeishuTools: '允许飞书工具',
+    allowFeishuToolsHelp: '允许模型读取和编辑飞书 / Lark 云文档及其表格。默认关闭；关闭时这个工具不会加载。',
     devToolsUnsupported: '不可用 —— 当前浏览器未提供调试器 API。',
-    devToolsOff: '已关闭 —— 每次调用都会请求审批。',
-    devToolsIdle: '已开启 —— 首次调用时附加调试器。',
+    devToolsOff: '已关闭，模型看不到这些工具。',
+    devToolsIdle: '已开启 —— 调用时附加调试器，结束后断开；网络抓包进行中除外。',
     devToolsAttached: '调试器已附加',
     devToolsError: '最近一次错误：',
     devToolsDetach: '立即断开',
@@ -759,6 +790,8 @@ const ZH: PanelCopy = {
     autoResumeSessionHelp: '重新打开当前标签页此页面的会话；其他页面会新建会话',
     askOnTabSwitch: '切换标签页时询问',
     askOnTabSwitchHelp: '切换到其他标签页时，询问助手是否跟随。关闭后助手始终留在原页面。',
+    keepBrowserInBackground: '后台操作浏览器',
+    keepBrowserInBackgroundHelp: '助手打开或跟随标签页和窗口时，不会把它们切到前台。截图仍需要页面可见且窗口处于焦点。',
     trustedOrigins: '永久免确认域名',
     trustedOriginsHelp: '审批框可只信任本次侧栏会话。这里添加的域名仅在所有已知来源均受信任时免除操作确认。通配符包含主域及其子域，并严格区分协议和端口；`*.example.com` 默认使用 HTTPS。',
     trustedOriginInput: '要永久信任的域名（如 https://example.com 或 https://*.example.com）',

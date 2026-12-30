@@ -214,6 +214,7 @@ cleanup_bootstrap() {
 
 bootstrap_remote_install() {
   local archive
+  local commit
   local source_dir
   local temp_base="${TMPDIR:-/tmp}"
 
@@ -243,7 +244,10 @@ bootstrap_remote_install() {
     "The download is incomplete; the existing installation was not changed."
 
   mkdir -p "$MANAGED_ROOT"
-  touch "$MANAGED_MARKER"
+  # GitHub archives record their commit in the tar global header.
+  commit="$(gzip -dc "$archive" 2>/dev/null | head -c 1024 | LC_ALL=C tr -c '[:print:]' '\n' \
+    | sed -n 's/^[0-9][0-9]* comment=\([0-9a-f]\{40\}\)$/\1/p' || true)"
+  printf '%s\n' "$commit" > "$MANAGED_MARKER"
   rsync -a --delete-after \
     --exclude 'node_modules/' \
     --exclude '.managed-by-install-sh' \
@@ -321,7 +325,7 @@ else
   INSTALL_MODE="checkout"
 fi
 node "$ROOT/scripts/write-install-info.mjs" \
-  "$DIST_DIR/install-info.json" "$INSTALL_MODE" "$ROOT" "$DSH_HOME_DIR" "$BROWSER_ID" "$BROWSER_PATH"
+  "$DIST_DIR/install-info.json" "$INSTALL_MODE" "$ROOT" "$DSH_HOME_DIR" "$BROWSER_ID" "$BROWSER_PATH" "$REPOSITORY" "$REMOTE_REF"
 if copy_to_clipboard "$DIST_DIR"; then
   CLIPBOARD_READY=1
 else
@@ -380,6 +384,6 @@ print_pair "• 点击工具栏中的 DeepSeek 鲸鱼图标，打开侧边栏" "
 print_pair "• 扩展会自动发现本机 dsh，无需填写地址或 token" "The extension discovers local dsh automatically; no address or token is required"
 printf '• 启动固定版本：cd %q && pnpm start\n' "$ROOT"
 printf '   Start the pinned version: cd %q && pnpm start\n' "$ROOT"
-print_pair "• 或直接启动固定版本：npx @deepseek-ai/dsh@0.3.0-rc.1 web" "Or start the pinned version directly: npx @deepseek-ai/dsh@0.3.0-rc.1 web"
+print_pair "• 或直接启动固定版本：npx @deepseek-ai/dsh@0.4.0-rc.1 web" "Or start the pinned version directly: npx @deepseek-ai/dsh@0.4.0-rc.1 web"
 printf '\n'
 print_pair "如果用得顺手，欢迎在 GitHub 点个 Star 支持我们：https://github.com/Lum1104/dsh-browser" "If dsh-browser is useful to you, we'd appreciate a Star on GitHub: https://github.com/Lum1104/dsh-browser"
